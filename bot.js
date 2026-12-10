@@ -5,7 +5,7 @@ const mineflayer = require('mineflayer');
 const { pathfinder, Movements, goals } = require('mineflayer-pathfinder');
 const pvp = require('mineflayer-pvp').plugin;
 const { GoogleGenAI } = require('@google/genai');
-const { Client, GatewayIntentBits } = require('discord.js');
+const { Client, GatewayIntentBits, EmbedBuilder } = require('discord.js');
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 const delay = (ms) => new Promise((res) => setTimeout(res, ms));
@@ -14,9 +14,142 @@ const cachePremium = new Map();
 const contactadosGlobal = new Set();
 
 let botActivoMC = null;
-let serverActualNombre = 'Ninguno';
+let serverActualNombre = 'Iniciando...';
 let forzarSaltoServer = null;
-let espejoChatGeneral = false;
+
+// --- GESTOR DE 2 EMBEDS EN VIVO (SIN SPAM) ---
+let canalLogsDC = null;
+let msgEmbedProceso = null;
+let msgEmbedChat = null;
+
+const estadoProceso = {
+  servidor: 'Iniciando...',
+  fase: 'Arrancando agente...',
+  detalle: 'Preparando conexión',
+  lecturaEntorno: 'Sin datos aún',
+  jugadoresSala: 0,
+  premiumsVistos: 0,
+  color: 0x3498db
+};
+
+const estadoChatVivo = {
+  jugadorObjetivo: 'Ninguno por ahora',
+  servidor: '-',
+  lineasChat: ['Esperando encontrar un jugador Premium para iniciar charla...'],
+  eventosRecientes: []
+};
+
+function obtenerHoraLocal() {
+  return new Date().toLocaleString('es-EC', {
+    timeZone: 'America/Guayaquil',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true
+  });
+}
+
+let actualizandoProceso = false;
+async function actualizarEmbedProceso(cambios = {}) {
+  Object.assign(estadoProceso, cambios);
+  const hora = obtenerHoraLocal();
+  console.log(`[${hora}] [PROCESO] ${estadoProceso.fase} -> ${estadoProceso.detalle}`);
+
+  if (!canalLogsDC || actualizandoProceso) return;
+  actualizandoProceso = true;
+
+  try {
+    const embed = new EmbedBuilder()
+      .setTitle('📡 Panel de Proceso en Vivo')
+      .setColor(estadoProceso.color)
+      .addFields(
+        { name: '🌐 Servidor Actual', value: `\`${estadoProceso.servidor}\``, inline: true },
+        { name: '👥 Sala / Premiums', value: `\`${estadoProceso.jugadoresSala} jug. / ${estadoProceso.premiumsVistos} prem.\``, inline: true },
+        { name: '⚙️ Acción Actual', value: `**${estadoProceso.fase}**\n${estadoProceso.detalle}`, inline: false },
+        { name: '👁️ Lectura del Bot (Inventario / Menú / NPCs)', value: `\`\`\`${estadoProceso.lecturaEntorno.slice(0, 900)}\`\`\``, inline: false }
+      )
+      .setFooter({ text: `🕒 Última actualización: ${hora} • Sin spam (auto-editable)` });
+
+    if (!msgEmbedProceso) {
+      msgEmbedProceso = await canalLogsDC.send({ embeds: [embed] });
+    } else {
+      await msgEmbedProceso.edit({ embeds: [embed] });
+    }
+  } catch (err) {
+    console.error('Error editando embed proceso:', err.message);
+  } finally {
+    actualizandoProceso = false;
+  }
+}
+
+let actualizandoChat = false;
+async function actualizarEmbedChat(cambios = {}) {
+  Object.assign(estadoChatVivo, cambios);
+  const hora = obtenerHoraLocal();
+
+  if (!canalLogsDC || actualizandoChat) return;
+  actualizandoChat = true;
+
+  try {
+    const historialTexto = estadoChatVivo.lineasChat.slice(-12).join('\n') || 'Sin mensajes aún';
+    const eventosTexto = estadoChatVivo.eventosRecientes.slice(-4).join('\n') || 'Sin eventos recientes';
+
+    const embed = new EmbedBuilder()
+      .setTitle('💬 Chat Privado y Actividad en Vivo')
+      .setColor(0x1abc9c)
+      .addFields(
+        { name: '💎 Hablando con', value: `\`${estadoChatVivo.jugadorObjetivo}\``, inline: true },
+        { name: '🌐 Servidor', value: `\`${estadoChatVivo.servidor}\``, inline: true },
+        { name: '🗨️ Conversación en Tiempo Real', value: `\`\`\`${historialTexto.slice(0, 950)}\`\`\``, inline: false },
+        { name: '📜 Últimos avisos del servidor', value: `\`\`\`${eventosTexto.slice(0, 400)}\`\`\``, inline: false }
+      )
+      .setFooter({ text: `🕒 Actualizado: ${hora} • Se edita automáticamente en cada mensaje` });
+
+    if (!msgEmbedChat) {
+      msgEmbedChat = await canalLogsDC.send({ embeds: [embed] });
+    } else {
+      await msgEmbedChat.edit({ embeds: [embed] });
+    }
+  } catch (err) {
+    console.error('Error editando embed chat:', err.message);
+  } finally {
+    actualizandoChat = false;
+  }
+}
+
+function registrarEventoServidor(texto) {
+  const hora = obtenerHoraLocal();
+  estadoChatVivo.eventosRecientes.push(`[${hora}] ${texto}`);
+  if (estadoChatVivo.eventosRecientes.length > 6) {
+    estadoChatVivo.eventosRecientes.shift();
+  }
+  actualizarEmbedChat();
+}
+
+async function notificarCapturado(servidor, nickMC, mensajeDiscord) {
+  const hora = obtenerHoraLocal();
+  if (!process.env.WEBHOOK_CAPTURADOS) return;
+  try {
+    await fetch(process.env.WEBHOOK_CAPTURADOS, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        embeds: [
+          {
+            title: '🎯 ¡Nuevo Jugador Premium Capturado!',
+            color: 0xf1c40f,
+            fields: [
+              { name: '🌐 Servidor', value: `\`${servidor}\``, inline: true },
+              { name: '💎 Nick Minecraft', value: `\`${nickMC}\``, inline: true },
+              { name: '💬 Discord conseguido', value: `\`\`\`${limpiarTextoMC(mensajeDiscord)}\`\`\``, inline: false }
+            ],
+            footer: { text: `🕒 ${hora} • Listo para agregar` }
+          }
+        ]
+      })
+    });
+  } catch (_) {}
+}
 
 // --- LIMPIADOR PROFUNDO DE TEXTOS Y NBT DE MINECRAFT ---
 function limpiarTextoMC(raw) {
@@ -69,82 +202,10 @@ function extraerNombreItem(item) {
     }
   } catch (_) {}
 
-  return `${nombre}${loreTexto}`.slice(0, 90);
+  return `${nombre}${loreTexto}`.slice(0, 85);
 }
 
-// --- HORA EXACTA LOCAL (ECUADOR) ---
-function obtenerHoraLocal() {
-  return new Date().toLocaleString('es-EC', {
-    timeZone: 'America/Guayaquil',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: true
-  });
-}
-
-// --- MONITOREO CON EMBEDS EN DISCORD ---
-const COLORES = {
-  INFO: 0x3498db,
-  EXITO: 0x2ecc71,
-  CHAT: 0x1abc9c,
-  PVP: 0x9b59b6,
-  ALERTA: 0xf1c40f,
-  ERROR: 0xe74c3c
-};
-
-async function logEmbed(titulo, descripcion, color = COLORES.INFO, campos = []) {
-  const hora = obtenerHoraLocal();
-  console.log(`[${hora}] ${titulo}: ${descripcion.replace(/\n/g, ' ')}`);
-
-  if (!process.env.WEBHOOK_LOGS) return;
-  try {
-    await fetch(process.env.WEBHOOK_LOGS, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        embeds: [
-          {
-            title: titulo,
-            description: descripcion,
-            color,
-            fields: campos,
-            footer: { text: `🕒 ${hora} • Piloto Automático MC` }
-          }
-        ]
-      })
-    });
-  } catch (_) {}
-}
-
-async function notificarCapturado(servidor, nickMC, mensajeDiscord) {
-  const hora = obtenerHoraLocal();
-  if (!process.env.WEBHOOK_CAPTURADOS) return;
-  try {
-    await fetch(process.env.WEBHOOK_CAPTURADOS, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        embeds: [
-          {
-            title: '🎯 ¡Nuevo Jugador Premium Capturado!',
-            color: 0xf1c40f,
-            fields: [
-              { name: '🌐 Servidor', value: `\`${servidor}\``, inline: true },
-              { name: '💎 Nick Minecraft', value: `\`${nickMC}\``, inline: true },
-              { name: '💬 Mensaje con Discord', value: `\`\`\`${limpiarTextoMC(mensajeDiscord)}\`\`\``, inline: false }
-            ],
-            footer: { text: `🕒 ${hora} • Listo para agregar en Discord` }
-          }
-        ]
-      })
-    });
-  } catch (err) {
-    await logEmbed('⚠️ Error de Webhook', `No se pudo enviar captura: ${err.message}`, COLORES.ERROR);
-  }
-}
-
-// --- ESCÁNER COMPLETO DEL ENTORNO PARA LA IA ---
+// --- LECTURA COMPLETA DEL ENTORNO ---
 function obtenerNPCsCercanos(bot) {
   if (!bot || !bot.entity) return [];
   const posBot = bot.entity.position;
@@ -172,29 +233,9 @@ function obtenerNPCsCercanos(bot) {
 
 function leerEstadoCompletoBot(bot) {
   const hotbar = [];
-  let tieneItemsDeLobby = false;
-
   for (let i = 0; i <= 8; i++) {
     const desc = extraerNombreItem(bot.inventory.slots[36 + i]);
-    if (desc) {
-      hotbar.push(`[Slot ${i}] ${desc}`);
-      const low = desc.toLowerCase();
-      if (
-        low.includes('menú') ||
-        low.includes('menu') ||
-        low.includes('modalidad') ||
-        low.includes('cosmético') ||
-        low.includes('cosmetic') ||
-        low.includes('selector') ||
-        low.includes('lobby') ||
-        low.includes('juegos') ||
-        low.includes('games') ||
-        low.includes('click derecho') ||
-        low.includes('right click')
-      ) {
-        tieneItemsDeLobby = true;
-      }
-    }
+    if (desc) hotbar.push(`[Slot ${i}] ${desc}`);
   }
 
   const mochila = [];
@@ -207,11 +248,12 @@ function leerEstadoCompletoBot(bot) {
   if (bot.currentWindow) {
     const titulo = limpiarTextoMC(bot.currentWindow.title) || 'Menú';
     const opciones = [];
-    for (let i = 0; i < Math.min(bot.currentWindow.slots.length, 54); i++) {
+    const limiteSlots = Math.max(0, bot.currentWindow.slots.length - 36);
+    for (let i = 0; i < limiteSlots; i++) {
       const desc = extraerNombreItem(bot.currentWindow.slots[i]);
       if (desc) opciones.push(`[Casilla ${i}] ${desc}`);
     }
-    menuAbierto = `Título: "${titulo}" | Ítems: ${opciones.length > 0 ? opciones.join(', ') : 'Sin ítems útiles'}`;
+    menuAbierto = `Ventana "${titulo}": ${opciones.length > 0 ? opciones.join(', ') : 'Vacía'}`;
   }
 
   const npcs = obtenerNPCsCercanos(bot)
@@ -225,54 +267,51 @@ function leerEstadoCompletoBot(bot) {
     mochila: mochila.length > 0 ? mochila.join(', ') : 'Vacía',
     menuAbierto,
     npcs: npcs.length > 0 ? npcs.join(', ') : 'Ninguno',
-    jugadoresCount: jugadores.length,
-    tieneItemsDeLobby
+    jugadoresCount: jugadores.length
   };
 }
 
-// --- CEREBRO IA NAVEGADOR ---
+// --- CEREBRO IA COMPRENSIVO (SIN BUCLES NI ÓRDENES RÍGIDAS) ---
 async function decidirNavegacionIA(serverHost, estado, historialPasos) {
-  const prompt = `Eres el cerebro de navegación de un bot de Minecraft. Estás intentando salir del Lobby y entrar a una modalidad PvP activa (Practice, KitPvP, ArenaPvP, Duels, FFA o Survival PvP).
+  const prompt = `Eres la mente de un jugador de Minecraft que acaba de entrar al servidor "${serverHost}".
+Tu objetivo es entender qué tienes frente a ti leyendo tu inventario, menús y NPCs, para entrar a una modalidad donde haya gente jugando (como Practice, PvP, Duels, FFA, SkyWars o Survival) y así poder chatear con ellos.
 
-Servidor: ${serverHost}
-Jugadores visibles ahora mismo: ${estado.jugadoresCount}
-¿Tiene ítems de Lobby en la mano?: ${estado.tieneItemsDeLobby ? 'SÍ (AÚN ESTÁ EN EL LOBBY, PROHIBIDO DECIR LISTO)' : 'NO'}
-Hotbar (slots 0-8): ${estado.hotbar}
-Inventario interno: ${estado.mochila}
-Menú/Cofre abierto en pantalla: ${estado.menuAbierto}
-NPCs cercanos: ${estado.npcs}
-Acciones ya ejecutadas: ${historialPasos.length > 0 ? historialPasos.join(' -> ') : 'Ninguna'}
+Lectura actual de tu entorno:
+- Jugadores conectados en esta sala: ${estado.jugadoresCount}
+- Barra rápida (Hotbar): ${estado.hotbar}
+- Inventario interno: ${estado.mochila}
+- Menú o cofre abierto en pantalla: ${estado.menuAbierto}
+- NPCs cercanos en el mapa: ${estado.npcs}
+- Pasos que ya diste antes: ${historialPasos.length > 0 ? historialPasos.join(' -> ') : 'Ninguno todavía'}
 
-REGLAS OBLIGATORIAS:
-1. Si hay un Menú/Cofre abierto en pantalla, responde CLICK_MENU:<numero> eligiendo la casilla de Practice, PvP, Duels, FFA, Espada o el primer Lobby/Sala disponible (nunca repitas una casilla que ya probaste y te dejó en el lobby).
-2. Si NO hay menú abierto y ves en la Hotbar un ítem de "Menú Principal", "Modalidades", "Selector", "Juegos", Brújula o "Click derecho", DEBES responder USAR_SLOT:<0-8> (por ejemplo USAR_SLOT:0). ¡NO respondas LISTO!
-3. Si NO hay menú ni ítem de menú en hotbar, pero hay un NPC de Practice/PvP/Modalidades, responde TOCAR_NPC:<numero>.
-4. Solo puedes responder LISTO cuando YA NO tengas ítems de lobby en la hotbar (por ejemplo ya tienes espada/kit de combate o inventario vacío dentro de la modalidad) Y haya jugadores o ya hayas entrado.`;
+Cómo razonar antes de responder:
+1. Lee con atención lo que dicen los ítems o menús. Si ya tienes un menú abierto en pantalla, NO vuelvas a abrir el ítem de la mano; lee las casillas del menú y elige la modalidad de juego (por ejemplo Practice, PvP, Survival, etc.) o el sub-lobby para entrar. Nunca repitas una casilla que ya clicaste antes.
+2. Si NO hay ningún menú abierto, pero al leer tu Hotbar ves un ítem que sirve para abrir el menú de juegos/modalidades (por ejemplo una brújula o algo que dice "Menú Principal", "Modalidades", "Click derecho para abrir"), úsalo para ver qué modalidades hay adentro.
+3. Si no hay menú ni brújula útil, pero ves un NPC en el mapa cuyo nombre indique una modalidad de juego, acércate y tócalo.
+4. Si al leer tu Hotbar ves que ya estás dentro del juego (por ejemplo tienes espada, herramientas, comida, bloques o ítems de kit, o ya no estás en el lobby de selección), entonces ya terminaste de navegar.
+
+Responde ÚNICAMENTE con la acción elegida en este formato exacto:
+- USAR_SLOT:<0-8>
+- CLICK_MENU:<numero>
+- TOCAR_NPC:<numero>
+- COMANDO:<comando>
+- LISTO`;
 
   try {
     const res = await ai.models.generateContent({
       model: 'gemini-2.5-flash',
       contents: prompt
     });
-    const decision = res.text.trim().split('\n')[0].trim();
-    // Seguro extra: si la IA dice LISTO teniendo aún ítems de lobby en la hotbar, forzar USAR_SLOT:0
-    if (decision === 'LISTO' && estado.tieneItemsDeLobby) {
-      return 'USAR_SLOT:0';
-    }
-    return decision;
+    return res.text.trim().split('\n')[0].trim();
   } catch (_) {
     try {
       const resLite = await ai.models.generateContent({
         model: 'gemini-2.5-flash-lite',
         contents: prompt
       });
-      const decisionLite = resLite.text.trim().split('\n')[0].trim();
-      if (decisionLite === 'LISTO' && estado.tieneItemsDeLobby) {
-        return 'USAR_SLOT:0';
-      }
-      return decisionLite;
+      return resLite.text.trim().split('\n')[0].trim();
     } catch (_) {
-      return estado.tieneItemsDeLobby ? 'USAR_SLOT:0' : 'LISTO';
+      return 'LISTO';
     }
   }
 }
@@ -293,45 +332,65 @@ async function irYTocarNPC(bot, npcObj) {
   } catch (_) {}
 }
 
-// --- CONTROL REMOTO OPCIONAL DESDE DISCORD ---
-function iniciarControlRemotoDiscord() {
-  if (!process.env.DISCORD_TOKEN) return;
-
-  const dcClient = new Client({
-    intents: [
-      GatewayIntentBits.Guilds,
-      GatewayIntentBits.GuildMessages,
-      GatewayIntentBits.MessageContent
-    ]
-  });
-
-  dcClient.on('messageCreate', async (msg) => {
-    if (msg.author.bot) return;
-    if (process.env.DISCORD_CHANNEL_ID && msg.channel.id !== process.env.DISCORD_CHANNEL_ID) return;
-    if (!msg.content.startsWith('!')) return;
-
-    const partes = msg.content.trim().split(' ');
-    const cmd = partes[0].toLowerCase();
-    const arg = partes.slice(1).join(' ');
-
-    if (cmd === '!help') {
-      await logEmbed(
-        '🎮 Comandos Rápidos (Opcional)',
-        `El bot navega solo con IA, pero puedes usar:\n\`!say <texto>\` | \`!chat on/off\` | \`!next\` (saltar server)`,
-        COLORES.INFO
-      );
-    } else if (cmd === '!say' && botActivoMC && arg) {
-      botActivoMC.chat(arg);
-      await logEmbed('⌨️ Enviado', `\`${arg}\``, COLORES.EXITO);
-    } else if (cmd === '!chat') {
-      espejoChatGeneral = arg.toLowerCase() === 'on';
-      await logEmbed('👁️ Chat Público', `**${espejoChatGeneral ? 'ON' : 'OFF'}**`, COLORES.INFO);
-    } else if (cmd === '!next' && forzarSaltoServer) {
-      forzarSaltoServer();
+// --- INICIALIZAR CLIENTE DE DISCORD (PARA EDITAR LOS 2 EMBEDS EN VIVO) ---
+function iniciarDiscordBot() {
+  return new Promise((resolve) => {
+    if (!process.env.DISCORD_TOKEN || !process.env.DISCORD_CHANNEL_ID) {
+      console.log('Falta DISCORD_TOKEN o DISCORD_CHANNEL_ID para embeds en vivo.');
+      return resolve();
     }
-  });
 
-  dcClient.login(process.env.DISCORD_TOKEN).catch(() => {});
+    const dcClient = new Client({
+      intents: [
+        GatewayIntentBits.Guilds,
+        GatewayIntentBits.GuildMessages,
+        GatewayIntentBits.MessageContent
+      ]
+    });
+
+    dcClient.once('ready', async () => {
+      try {
+        canalLogsDC = await dcClient.channels.fetch(process.env.DISCORD_CHANNEL_ID);
+        // Crear los 2 únicos embeds que se irán editando todo el tiempo
+        await actualizarEmbedProceso({
+          servidor: 'Ninguno aún',
+          fase: '🟢 Agente en Línea',
+          detalle: 'Iniciando recorrido de servidores...',
+          color: COLORES.EXITO
+        });
+        await actualizarEmbedChat({
+          servidor: '-',
+          jugadorObjetivo: 'Buscando...',
+          lineasChat: ['El chat aparecerá aquí en vivo cuando el bot hable con alguien.']
+        });
+      } catch (err) {
+        console.error('Error buscando canal de Discord:', err.message);
+      }
+      resolve();
+    });
+
+    dcClient.on('messageCreate', async (msg) => {
+      if (msg.author.bot) return;
+      if (msg.channel.id !== process.env.DISCORD_CHANNEL_ID) return;
+      if (!msg.content.startsWith('!')) return;
+
+      const partes = msg.content.trim().split(' ');
+      const cmd = partes[0].toLowerCase();
+      const arg = partes.slice(1).join(' ');
+
+      if (cmd === '!say' && botActivoMC && arg) {
+        botActivoMC.chat(arg);
+        registrarEventoServidor(`Manual: ${arg}`);
+      } else if (cmd === '!next' && forzarSaltoServer) {
+        registrarEventoServidor('Salto manual de servidor');
+        forzarSaltoServer();
+      }
+      // Borrar el mensaje del usuario para mantener el canal limpio solo con los 2 embeds
+      try { await msg.delete(); } catch (_) {}
+    });
+
+    dcClient.login(process.env.DISCORD_TOKEN).catch(() => resolve());
+  });
 }
 
 // --- LEER SERVERS.TXT ---
@@ -370,31 +429,29 @@ async function esCuentaPremium(username) {
   }
 }
 
-// --- CEREBRO IA CONVERSACIONAL ---
+// --- CEREBRO IA CONVERSACIONAL (ENFOCADO EN PVP / TORNEO CHILL) ---
 async function pensarRespuesta(nickObjetivo, historial, idioma) {
   const instrucciones = idioma === 'en'
-    ? `You are a casual Minecraft player in Practice PvP looking for a chill duo to hang out and eventually add on Discord. You are DMing (/msg) ${nickObjetivo}.
+    ? `You are a chill Minecraft player (whether in Practice, Survival, or PvP) looking for skilled/chill players who are good at PvP and down to team up or play in a chill tournament/practice, and get their Discord. You are DMing (/msg) ${nickObjetivo}.
 Chat history:
 ${historial.join('\n')}
 
-Strict rules:
-1. Write like a real young gamer: lowercase, short (max 10 words), chill slang ("yo", "bro", "gg", "down", "bet").
-2. NEVER mention tournaments, servers, or send links.
-3. If they want to play/practice first (e.g. "sure", "1v1", "fist only", "to 5 hearts"):
-   Accept naturally and add AT THE END: [DUELO:puño=true/false:corazones=NUMBER] (use 0 if no heart limit).
-4. If they seem chill or after playing, ask for their Discord username ("drop ur discord so i can add u").
-5. If they give their Discord username, start with [CAPTURADO] + short bye (e.g. "[CAPTURADO] bet bro adding u rn").
+Rules:
+1. Sound like a real young gamer: lowercase, short (max 12 words), natural slang ("yo", "bro", "gg", "down", "bet").
+2. Ask if they are good at PvP or if they want to practice/team up for a chill tournament/duo.
+3. If they want to 1v1 or test skill first (e.g. "1v1", "fist only", "to 5 hearts"), accept naturally and add AT THE END: [DUELO:puño=true/false:corazones=NUMBER] (0 if no heart limit).
+4. Once they seem chill or interested, ask for their Discord ("drop ur discord so i can add u").
+5. When they give their Discord username, start with [CAPTURADO] + short bye (e.g. "[CAPTURADO] bet bro adding u rn").
 6. If they say no/not interested, start with [DESCARTAR] + short bye.`
-    : `Eres un jugador real de Minecraft en Practice PvP buscando gente relajada (nada de tryhards) para hacer duo y conseguir su Discord. Hablas por /msg con ${nickObjetivo}.
-Historial:
+    : `Eres un jugador real de Minecraft (ya sea en Survival, Practice o PvP) buscando gente buena onda que sepa jugar PvP para hacer equipo/duo chill en un torneo o practicar juntos, y conseguir su Discord. Hablas por /msg con ${nickObjetivo}.
+Historial de charla:
 ${historial.join('\n')}
 
-Reglas estrictas:
-1. Habla como un jugador joven real: minúsculas, corto (máximo 10 palabras), sin signos ¿ ¡, natural ("va", "dale", "bro", "gg", "xd").
-2. NUNCA menciones torneos, servidores ni mandes links.
-3. Si acepta jugar/practicar primero (ej. "dale", "vamos", "1v1", "a puño", "hasta 5 corazones"):
-   Acepta natural y añade AL FINAL: [DUELO:puño=true/false:corazones=NUMERO] (usa 0 si no puso límite de corazones).
-4. Si responde buena onda o ya jugaron, pídele su Discord ("pasa tu ds y te agrego para jugar").
+Reglas:
+1. Habla como un jugador joven real: minúsculas, corto (máximo 12 palabras), sin signos ¿ ¡, natural ("ey", "bro", "va", "dale", "gg", "xd").
+2. Pregúntale si es bueno en PvP o si le pinta hacer duo chill para practicar/torneo.
+3. Si quiere echar un 1v1 primero para probar nivel (ej. "dale 1v1", "a puño", "hasta 5 corazones"), acepta natural y añade AL FINAL: [DUELO:puño=true/false:corazones=NUMERO] (usa 0 si no puso límite).
+4. Si responde buena onda o dice que sí le pinta, pídele su Discord ("pasa tu ds y te agrego para coordinar").
 5. Si ya escribió su usuario de Discord, empieza tu respuesta con [CAPTURADO] + despedida corta (ej. "[CAPTURADO] listo bro ya te mando soli").
 6. Si dice que no quiere o no le interesa, empieza con [DESCARTAR] + despedida corta.`;
 
@@ -413,9 +470,9 @@ Reglas estrictas:
       return resLite.text.trim();
     } catch (_) {
       if (idioma === 'en') {
-        return historial.length <= 2 ? 'bet bro, drop ur discord so we can vc or play' : '[CAPTURADO] alright bro got it, adding u soon';
+        return historial.length <= 2 ? 'bet bro, u good at pvp? drop ur discord so we can play' : '[CAPTURADO] alright bro got it, adding u soon';
       }
-      return historial.length <= 2 ? 'va bro, pasa tu ds y te agrego para coordinar' : '[CAPTURADO] listo bro ya te mando soli en un toque';
+      return historial.length <= 2 ? 'va bro, eres bueno en pvp? pasa tu ds y jugamos chill' : '[CAPTURADO] listo bro ya te mando soli en un toque';
     }
   }
 }
@@ -424,11 +481,15 @@ function ejecutarEnServidor(serverConfig) {
   return new Promise(async (resolve) => {
     serverActualNombre = serverConfig.host;
 
-    await logEmbed(
-      '🌐 Conectando a Servidor',
-      `Entrando a **${serverConfig.host}** (${serverConfig.version} • ${serverConfig.lang.toUpperCase()})`,
-      COLORES.INFO
-    );
+    await actualizarEmbedProceso({
+      servidor: serverConfig.host,
+      fase: '🌐 Conectando...',
+      detalle: `Intentando entrar en versión \`${serverConfig.version}\` (${serverConfig.lang.toUpperCase()})`,
+      lecturaEntorno: 'Esperando entrar al servidor...',
+      jugadoresSala: 0,
+      premiumsVistos: 0,
+      color: COLORES.INFO
+    });
 
     const bot = mineflayer.createBot({
       host: serverConfig.host,
@@ -468,7 +529,7 @@ function ejecutarEnServidor(serverConfig) {
 
     const timerConexion = setTimeout(async () => {
       if (!entroAlMundo && !terminado) {
-        await logEmbed('⏳ Sin Respuesta (15s)', `**${serverConfig.host}** bloqueó o no respondió. Saltando...`, COLORES.ALERTA);
+        registrarEventoServidor(`Timeout 15s en ${serverConfig.host}`);
         finalizarSesion();
       }
     }, 15000);
@@ -480,13 +541,18 @@ function ejecutarEnServidor(serverConfig) {
 
       const minutos = parseInt(process.env.MINUTOS_POR_SERVER || '10', 10);
       timerRotacion = setTimeout(async () => {
-        await logEmbed('⏱️ Tiempo Cumplido', `Rotando de **${serverConfig.host}** al siguiente servidor...`, COLORES.INFO);
+        registrarEventoServidor(`Tiempo cumplido (${minutos}m) en ${serverConfig.host}`);
         finalizarSesion();
       }, minutos * 60 * 1000);
 
       bot.pathfinder.setMovements(new Movements(bot));
 
-      // Movimiento antibot + autenticación
+      await actualizarEmbedProceso({
+        fase: '🔐 Autenticando en Lobby',
+        detalle: 'Moviéndose y enviando `/register` y `/login`...',
+        color: COLORES.INFO
+      });
+
       await delay(1000);
       bot.setControlState('forward', true);
       bot.setControlState('jump', true);
@@ -500,19 +566,30 @@ function ejecutarEnServidor(serverConfig) {
       bot.chat(`/login ${process.env.MC_PASSWORD}`);
       await delay(3000);
 
-      // --- BUCLE DE NAVEGACIÓN AUTÓNOMA POR IA (HASTA 6 PASOS DE MENÚ/NPC) ---
+      // --- BUCLE DE NAVEGACIÓN POR COMPRENSIÓN IA ---
       const historialNavegacion = [];
-      for (let paso = 1; paso <= 6; paso++) {
+      for (let paso = 1; paso <= 7; paso++) {
         if (!activo) return;
         const estado = leerEstadoCompletoBot(bot);
+        const lecturaResumen = `Hotbar: ${estado.hotbar}\nMenú: ${estado.menuAbierto}\nNPCs: ${estado.npcs}`;
+
+        await actualizarEmbedProceso({
+          fase: `🧠 IA Leyendo Entorno (Paso ${paso}/7)`,
+          detalle: 'Analizando opciones disponibles para entrar a jugar...',
+          lecturaEntorno: lecturaResumen,
+          jugadoresSala: estado.jugadoresCount,
+          color: COLORES.INFO
+        });
+
         const decision = await decidirNavegacionIA(serverConfig.host, estado, historialNavegacion);
         historialNavegacion.push(decision);
 
-        await logEmbed(
-          `🧠 IA Navegando (Paso ${paso}/6)`,
-          `**Hotbar:** \`${estado.hotbar.slice(0, 110)}\`\n**Menú:** \`${estado.menuAbierto.slice(0, 140)}\`\n**Decisión IA:** \`${decision}\``,
-          COLORES.INFO
-        );
+        await actualizarEmbedProceso({
+          fase: `⚡ Ejecutando Decisión IA (${paso}/7)`,
+          detalle: `Acción elegida: \`${decision}\``,
+          lecturaEntorno: lecturaResumen,
+          color: COLORES.EXITO
+        });
 
         if (decision === 'LISTO') {
           break;
@@ -530,7 +607,7 @@ function ejecutarEnServidor(serverConfig) {
             try {
               await bot.clickWindow(casilla, 0, 0);
             } catch (_) {}
-            await delay(3000);
+            await delay(3500);
           }
         } else if (decision.startsWith('TOCAR_NPC:')) {
           const idx = parseInt(decision.split(':')[1], 10);
@@ -553,26 +630,30 @@ function ejecutarEnServidor(serverConfig) {
     });
 
     async function bucleBusqueda() {
+      let premiumsEnSala = 0;
+
       while (activo) {
         if (!objetivoActual && !modoCombate.activo) {
           const candidatos = Object.keys(bot.players).filter(
             (n) => n !== bot.username && !contactadosGlobal.has(n) && !n.startsWith('CIT-')
           );
 
-          await logEmbed(
-            '🔎 Escaneando Sala',
-            `Jugadores nuevos detectados en **${serverConfig.host}**: **${candidatos.length}**`,
-            COLORES.INFO
-          );
+          const estadoAhora = leerEstadoCompletoBot(bot);
+          await actualizarEmbedProceso({
+            fase: '🔎 Escaneando Jugadores en Sala',
+            detalle: `Revisando **${candidatos.length}** jugadores nuevos en busca de cuentas Premium...`,
+            lecturaEntorno: `Hotbar: ${estadoAhora.hotbar}`,
+            jugadoresSala: candidatos.length,
+            premiumsVistos: premiumsEnSala,
+            color: COLORES.INFO
+          });
 
           if (candidatos.length === 0) {
-            await logEmbed('🏜️ Sala Vacía', `Sin jugadores en **${serverConfig.host}**. Saltando al siguiente servidor...`, COLORES.ALERTA);
-            await delay(4000);
+            registrarEventoServidor(`Sala vacía en ${serverConfig.host}, rotando...`);
+            await delay(3000);
             finalizarSesion();
             return;
           }
-
-          let descartadosEnRonda = 0;
 
           for (const candidato of candidatos) {
             if (!activo) break;
@@ -580,31 +661,39 @@ function ejecutarEnServidor(serverConfig) {
 
             const premium = await esCuentaPremium(candidato);
             if (!premium) {
-              descartadosEnRonda++;
-              await delay(350);
+              await delay(300);
               continue;
             }
 
+            premiumsEnSala++;
             objetivoActual = candidato;
             historialPrivado = [];
 
             const msgInicial = serverConfig.lang === 'en'
-              ? `yo ${candidato}, looking for a chill duo to practice with, u down?`
-              : `ey ${candidato}, ando buscando duo chill para practicar un rato, te pinta?`;
+              ? `yo ${candidato}, u good at pvp? looking for a chill duo for a tourney`
+              : `ey ${candidato}, eres bueno en pvp? ando buscando duo chill para un torneo`;
 
             bot.chat(`/msg ${candidato} ${msgInicial}`);
-            historialPrivado.push(`Yo: ${msgInicial}`);
+            historialPrivado.push(`📤 Bot: ${msgInicial}`);
 
-            await logEmbed(
-              '💎 Jugador Premium Encontrado',
-              `Escribiendo a **${candidato}**`,
-              COLORES.CHAT,
-              [{ name: '📤 Bot envió', value: `\`${msgInicial}\`` }]
-            );
+            await actualizarEmbedProceso({
+              fase: '💬 Conversación Activa',
+              detalle: `Chateando en privado con el jugador Premium **${candidato}**`,
+              jugadoresSala: candidatos.length,
+              premiumsVistos: premiumsEnSala,
+              color: COLORES.CHAT
+            });
+
+            await actualizarEmbedChat({
+              servidor: serverConfig.host,
+              jugadorObjetivo: `💎 ${candidato}`,
+              lineasChat: [...historialPrivado]
+            });
 
             setTimeout(async () => {
               if (activo && objetivoActual === candidato && historialPrivado.length === 1 && !modoCombate.activo) {
-                await logEmbed('💤 Sin Respuesta', `**${candidato}** no respondió en 45s. Buscando otro...`, COLORES.ALERTA);
+                historialPrivado.push(`💤 ${candidato} no respondió en 45s. Pasando al siguiente...`);
+                await actualizarEmbedChat({ lineasChat: [...historialPrivado] });
                 objetivoActual = null;
               }
             }, 45000);
@@ -612,13 +701,9 @@ function ejecutarEnServidor(serverConfig) {
             break;
           }
 
-          if (!objetivoActual && descartadosEnRonda > 0) {
-            await logEmbed(
-              '📊 Sin Cuentas Premium',
-              `Se revisaron **${descartadosEnRonda}** jugadores en **${serverConfig.host}** y ninguno era Premium. Saltando al siguiente...`,
-              COLORES.ALERTA
-            );
-            await delay(4000);
+          if (!objetivoActual) {
+            registrarEventoServidor(`Sin nuevos Premium en ${serverConfig.host}, rotando...`);
+            await delay(3000);
             finalizarSesion();
             return;
           }
@@ -628,17 +713,13 @@ function ejecutarEnServidor(serverConfig) {
     }
 
     async function iniciarDueloChill(rivalNick, soloPuno, corazonesLimite) {
-      await logEmbed(
-        '⚔️ Duelo Chill Iniciado',
-        `Contra **${rivalNick}**`,
-        COLORES.PVP,
-        [
-          { name: 'Modo', value: soloPuno ? '👊 Solo Puño' : '🗡️ Normal', inline: true },
-          { name: 'Límite', value: corazonesLimite ? `❤️ ${corazonesLimite} corazones` : 'Sin límite', inline: true }
-        ]
-      );
-      modoCombate = { activo: true, rival: rivalNick, corazonesLimite, soloPuno };
+      await actualizarEmbedProceso({
+        fase: '⚔️ Duelo Chill en Curso',
+        detalle: `Peleando con **${rivalNick}** (${soloPuno ? 'Solo Puño' : 'Normal'}${corazonesLimite ? ` • Límite ${corazonesLimite} ❤️` : ''})`,
+        color: COLORES.PVP
+      });
 
+      modoCombate = { activo: true, rival: rivalNick, corazonesLimite, soloPuno };
       bot.chat(`/duel ${rivalNick}`);
       await delay(4000);
 
@@ -666,8 +747,8 @@ function ejecutarEnServidor(serverConfig) {
             ? `alright bro we hit ${corazonesLimite} hearts, gg`
             : `listo bro ahi quedamos a ${corazonesLimite} corazones, gg`;
           bot.chat(`/msg ${rivalNick} ${msgParada}`);
-          historialPrivado.push(`Yo: ${msgParada}`);
-          await logEmbed('🛑 Parada Automática PvP', `Detenido a **${corazonesLimite} corazones** vs **${rivalNick}**.`, COLORES.PVP);
+          historialPrivado.push(`📤 Bot: ${msgParada}`);
+          await actualizarEmbedChat({ lineasChat: [...historialPrivado] });
           clearInterval(intervaloPelea);
           return;
         }
@@ -690,10 +771,6 @@ function ejecutarEnServidor(serverConfig) {
       const limpio = limpiarTextoMC(message);
       if (!limpio) return;
 
-      if (espejoChatGeneral) {
-        await logEmbed(`💬 Chat [${serverConfig.host}]`, `\`${limpio}\``, COLORES.INFO);
-      }
-
       if (!objetivoActual || !activo) return;
 
       const esDeObjetivo =
@@ -702,7 +779,9 @@ function ejecutarEnServidor(serverConfig) {
 
       if (!esDeObjetivo) return;
 
-      historialPrivado.push(`${objetivoActual}: ${limpio}`);
+      // Actualizar Embed de Chat inmediatamente cuando el jugador responde
+      historialPrivado.push(`📥 ${objetivoActual}: ${limpio}`);
+      await actualizarEmbedChat({ lineasChat: [...historialPrivado] });
 
       await delay(2500 + Math.random() * 2500);
 
@@ -712,16 +791,8 @@ function ejecutarEnServidor(serverConfig) {
       if (matchDuelo) {
         const textoLimpio = respuesta.replace(matchDuelo[0], '').trim();
         bot.chat(`/msg ${objetivoActual} ${textoLimpio}`);
-        historialPrivado.push(`Yo: ${textoLimpio}`);
-        await logEmbed(
-          `💬 Charla con ${objetivoActual}`,
-          'Acordaron echar un 1v1',
-          COLORES.CHAT,
-          [
-            { name: `📥 ${objetivoActual}`, value: `\`${limpio}\`` },
-            { name: '📤 Bot', value: `\`${textoLimpio}\`` }
-          ]
-        );
+        historialPrivado.push(`📤 Bot: ${textoLimpio}`);
+        await actualizarEmbedChat({ lineasChat: [...historialPrivado] });
         iniciarDueloChill(objetivoActual, matchDuelo[1] === 'true', parseInt(matchDuelo[2], 10));
         return;
       }
@@ -729,44 +800,24 @@ function ejecutarEnServidor(serverConfig) {
       if (respuesta.startsWith('[CAPTURADO]')) {
         const textoFinal = respuesta.replace('[CAPTURADO]', '').trim();
         bot.chat(`/msg ${objetivoActual} ${textoFinal}`);
-        await logEmbed(
-          '🎯 ¡Contacto Conseguido!',
-          `**${objetivoActual}** pasó su Discord.`,
-          COLORES.EXITO,
-          [
-            { name: `📥 ${objetivoActual}`, value: `\`${limpio}\`` },
-            { name: '📤 Bot', value: `\`${textoFinal}\`` }
-          ]
-        );
+        historialPrivado.push(`📤 Bot: ${textoFinal}`);
+        historialPrivado.push(`🎯 ¡DISCORD CAPTURADO DE ${objetivoActual}!`);
+        await actualizarEmbedChat({ lineasChat: [...historialPrivado] });
         await notificarCapturado(serverConfig.host, objetivoActual, limpio);
         objetivoActual = null;
         modoCombate.activo = false;
       } else if (respuesta.startsWith('[DESCARTAR]')) {
         const textoFinal = respuesta.replace('[DESCARTAR]', '').trim();
         bot.chat(`/msg ${objetivoActual} ${textoFinal}`);
-        await logEmbed(
-          '❌ Jugador Descartado',
-          `**${objetivoActual}** no mostró interés.`,
-          COLORES.ALERTA,
-          [
-            { name: `📥 ${objetivoActual}`, value: `\`${limpio}\`` },
-            { name: '📤 Bot', value: `\`${textoFinal}\`` }
-          ]
-        );
+        historialPrivado.push(`📤 Bot: ${textoFinal}`);
+        historialPrivado.push(`❌ ${objetivoActual} descartado.`);
+        await actualizarEmbedChat({ lineasChat: [...historialPrivado] });
         objetivoActual = null;
         modoCombate.activo = false;
       } else {
         bot.chat(`/msg ${objetivoActual} ${respuesta}`);
-        historialPrivado.push(`Yo: ${respuesta}`);
-        await logEmbed(
-          `💬 Charla con ${objetivoActual}`,
-          'Conversación en curso',
-          COLORES.CHAT,
-          [
-            { name: `📥 ${objetivoActual}`, value: `\`${limpio}\`` },
-            { name: '📤 Bot', value: `\`${respuesta}\`` }
-          ]
-        );
+        historialPrivado.push(`📤 Bot: ${respuesta}`);
+        await actualizarEmbedChat({ lineasChat: [...historialPrivado] });
       }
     });
 
@@ -779,8 +830,8 @@ function ejecutarEnServidor(serverConfig) {
           ? 'gg bro that was fun, drop ur discord so we can play more'
           : 'gg bro estuvo buena, pasa tu ds y jugamos mas seguidos';
         bot.chat(`/msg ${objetivoActual} ${msgPost}`);
-        historialPrivado.push(`Yo: ${msgPost}`);
-        await logEmbed('🏁 Duelo Finalizado', `Mensaje post-pelea enviado a **${objetivoActual}**`, COLORES.PVP);
+        historialPrivado.push(`📤 Bot: ${msgPost}`);
+        await actualizarEmbedChat({ lineasChat: [...historialPrivado] });
       }
     });
 
@@ -795,12 +846,12 @@ function ejecutarEnServidor(serverConfig) {
 
     bot.on('kicked', async (reason) => {
       const motivoLimpio = limpiarTextoMC(reason);
-      await logEmbed('🚫 Expulsado', `**Host:** \`${serverConfig.host}\`\n\`\`\`${motivoLimpio}\`\`\``, COLORES.ERROR);
+      registrarEventoServidor(`Expulsado de ${serverConfig.host}: ${motivoLimpio.slice(0, 60)}`);
       finalizarSesion();
     });
 
     bot.on('error', async (err) => {
-      await logEmbed('💥 Error de Conexión', `**Host:** \`${serverConfig.host}\` -> \`${err.message}\``, COLORES.ERROR);
+      registrarEventoServidor(`Error en ${serverConfig.host}: ${err.message.slice(0, 50)}`);
       finalizarSesion();
     });
   });
@@ -815,26 +866,24 @@ http.createServer((req, res) => {
   console.log(`Servidor de estado escuchando en puerto ${PORT}`);
 });
 
-process.on('uncaughtException', async (err) => {
+process.on('uncaughtException', (err) => {
   console.error('Error no capturado:', err.message);
-  await logEmbed('⚠️ Error Interno Recuperado', `\`${err.message}\``, COLORES.ALERTA);
 });
 
-process.on('unhandledRejection', async (reason) => {
+process.on('unhandledRejection', (reason) => {
   console.error('Promesa rechazada:', reason);
 });
 
 // --- ARRANQUE ---
 async function iniciarAgente() {
-  iniciarControlRemotoDiscord();
-  await logEmbed('🚀 Piloto Automático Iniciado', 'Navegación por IA activada. Escaneando servidores...', COLORES.EXITO);
+  await iniciarDiscordBot();
   while (true) {
     const listaServidores = cargarServidores();
     for (const server of listaServidores) {
       await ejecutarEnServidor(server);
-      await delay(4000);
+      await delay(3500);
     }
-    await logEmbed('🔄 Ronda Completada', 'Reiniciando ciclo de servidores...', COLORES.INFO);
+    registrarEventoServidor('Ronda completa, reiniciando lista...');
   }
 }
 
