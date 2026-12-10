@@ -5,12 +5,19 @@ const mineflayer = require('mineflayer');
 const { pathfinder, Movements } = require('mineflayer-pathfinder');
 const pvp = require('mineflayer-pvp').plugin;
 const { GoogleGenAI } = require('@google/genai');
+const { Client, GatewayIntentBits } = require('discord.js');
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 const delay = (ms) => new Promise((res) => setTimeout(res, ms));
 
 const cachePremium = new Map();
 const contactadosGlobal = new Set();
+
+// Estado global para control remoto desde Discord
+let botActivoMC = null;
+let serverActualNombre = 'Ninguno';
+let forzarSaltoServer = null;
+let espejoChatGeneral = false;
 
 // --- LIMPIADOR DE TEXTO/JSON DE MINECRAFT ---
 function limpiarTextoMC(raw) {
@@ -114,6 +121,100 @@ async function notificarCapturado(servidor, nickMC, mensajeDiscord) {
   }
 }
 
+// --- CONTROL REMOTO DESDE DISCORD (!help, !say, !usar, etc.) ---
+function iniciarControlRemotoDiscord() {
+  if (!process.env.DISCORD_TOKEN) {
+    console.log('Sin DISCORD_TOKEN: modo solo monitoreo por webhook.');
+    return;
+  }
+
+  const dcClient = new Client({
+    intents: [
+      GatewayIntentBits.Guilds,
+      GatewayIntentBits.GuildMessages,
+      GatewayIntentBits.MessageContent
+    ]
+  });
+
+  dcClient.once('ready', () => {
+    console.log(`Control remoto Discord conectado como ${dcClient.user.tag}`);
+  });
+
+  dcClient.on('messageCreate', async (msg) => {
+    if (msg.author.bot) return;
+    if (process.env.DISCORD_CHANNEL_ID && msg.channel.id !== process.env.DISCORD_CHANNEL_ID) return;
+    if (!msg.content.startsWith('!')) return;
+
+    const partes = msg.content.trim().split(' ');
+    const cmd = partes[0].toLowerCase();
+    const arg = partes.slice(1).join(' ');
+
+    if (cmd === '!help') {
+      await logEmbed(
+        '🎮 Teclado Remoto del Bot',
+        `Servidor actual: **${serverActualNombre}** | Estado: ${botActivoMC ? '🟢 Conectado' : '🔴 Desconectado'}`,
+        COLORES.INFO,
+        [
+          { name: '`!say <texto/comando>`', value: 'Envía un mensaje o comando al chat (ej. `!say /server practice`)' },
+          { name: '`!inv`', value: 'Muestra los ítems en la barra rápida (slots 0-8)' },
+          { name: '`!slot <0-8>`', value: 'Selecciona una casilla de la barra rápida' },
+          { name: '`!usar`', value: 'Hace clic derecho con el ítem en mano (abre brújulas/menús)' },
+          { name: '`!click <casilla>`', value: 'Hace clic dentro de un menú abierto (ej. `!click 13`)' },
+          { name: '`!chat on / off`', value: 'Muestra u oculta el chat público del server en Discord' },
+          { name: '`!next`', value: 'Salta inmediatamente al siguiente servidor de la lista' }
+        ]
+      );
+      return;
+    }
+
+    if (!botActivoMC) {
+      await logEmbed('⚠️ Bot Desconectado', 'Espera unos segundos a que entre a un servidor para usar comandos.', COLORES.ALERTA);
+      return;
+    }
+
+    if (cmd === '!say') {
+      if (!arg) return;
+      botActivoMC.chat(arg);
+      await logEmbed('⌨️ Comando Enviado', `El bot escribió: \`${arg}\``, COLORES.EXITO);
+    } else if (cmd === '!inv') {
+      const items = [];
+      for (let i = 0; i <= 8; i++) {
+        const item = botActivoMC.inventory.slots[36 + i];
+        const nombre = item ? limpiarTextoMC(item.customName || item.displayName || item.name) : 'Vacío';
+        items.push(`**[${i}]** ${nombre}`);
+      }
+      await logEmbed('🎒 Barra Rápida (Hotbar)', items.join('\n'), COLORES.INFO);
+    } else if (cmd === '!slot') {
+      const num = parseInt(arg, 10);
+      if (isNaN(num) || num < 0 || num > 8) return;
+      botActivoMC.setQuickBarSlot(num);
+      await logEmbed('🖐️ Slot Cambiado', `Mano puesta en casilla **${num}**`, COLORES.EXITO);
+    } else if (cmd === '!usar') {
+      botActivoMC.activateItem();
+      await logEmbed('🖱️ Clic Derecho Ejecutado', 'Se usó el ítem de la mano (si abrió un menú, revisa sus casillas con `!click <num>`).', COLORES.EXITO);
+    } else if (cmd === '!click') {
+      const slot = parseInt(arg, 10);
+      if (isNaN(slot)) return;
+      if (!botActivoMC.currentWindow) {
+        await logEmbed('⚠️ Sin Menú Abierto', 'Primero usa `!usar` sobre una brújula para abrir un menú.', COLORES.ALERTA);
+        return;
+      }
+      await botActivoMC.clickWindow(slot, 0, 0);
+      await logEmbed('🖱️ Clic en Menú', `Clic ejecutado en la casilla **${slot}**`, COLORES.EXITO);
+    } else if (cmd === '!chat') {
+      espejoChatGeneral = arg.toLowerCase() === 'on';
+      await logEmbed('👁️ Espejo de Chat Público', `Modo chat en vivo: **${espejoChatGeneral ? 'ACTIVADO' : 'DESACTIVADO'}**`, COLORES.INFO);
+    } else if (cmd === '!next') {
+      await logEmbed('⏭️ Saltando Servidor', `Forzando salida de **${serverActualNombre}**...`, COLORES.ALERTA);
+      if (forzarSaltoServer) forzarSaltoServer();
+    }
+  });
+
+  dcClient.login(process.env.DISCORD_TOKEN).catch((err) => {
+    console.error('Error iniciando bot de Discord:', err.message);
+  });
+}
+
 // --- LEER SERVERS.TXT ---
 function cargarServidores() {
   const contenido = fs.readFileSync('./servers.txt', 'utf-8');
@@ -206,6 +307,8 @@ Reglas estrictas:
 // --- SESIÓN EN UN SERVIDOR ---
 function ejecutarEnServidor(serverConfig) {
   return new Promise(async (resolve) => {
+    serverActualNombre = serverConfig.host;
+
     await logEmbed(
       '🌐 Conectando a Servidor',
       `Intentando entrar a **${serverConfig.host}**`,
@@ -223,6 +326,7 @@ function ejecutarEnServidor(serverConfig) {
       auth: 'offline'
     });
 
+    botActivoMC = bot;
     bot.loadPlugin(pathfinder);
     bot.loadPlugin(pvp);
 
@@ -247,13 +351,16 @@ function ejecutarEnServidor(serverConfig) {
       if (terminado) return;
       terminado = true;
       activo = false;
+      botActivoMC = null;
+      forzarSaltoServer = null;
       clearTimeout(timerConexion);
       if (timerRotacion) clearTimeout(timerRotacion);
       try { bot.end(); } catch (_) {}
       resolve();
     };
 
-    // Si en 15 segundos no logra entrar (bloqueo silencioso o IP caída), salta al siguiente server
+    forzarSaltoServer = finalizarSesion;
+
     const timerConexion = setTimeout(async () => {
       if (!entroAlMundo && !terminado) {
         await logEmbed(
@@ -296,13 +403,31 @@ function ejecutarEnServidor(serverConfig) {
 
       await logEmbed(
         `✅ Dentro de ${serverConfig.host}`,
-        `Comando ejecutado: \`${serverConfig.comando || 'ninguno'}\``,
+        `Comando ejecutado: \`${serverConfig.comando || 'ninguno'}\` (Usa \`!help\` para control remoto)`,
         COLORES.EXITO,
         [{ name: '📜 Chat inicial del servidor', value: `\`\`\`${logChatLobby.slice(0, 900)}\`\`\`` }]
       );
 
       bucleBusqueda();
       bucleAntiAFK();
+    });
+
+    // Avisar si se abre una ventana/menú al usar brújula
+    bot.on('windowOpen', async (window) => {
+      const titulo = limpiarTextoMC(window.title);
+      const opciones = [];
+      for (let i = 0; i < Math.min(window.slots.length, 45); i++) {
+        const item = window.slots[i];
+        if (item) {
+          const nombre = limpiarTextoMC(item.customName || item.displayName || item.name);
+          opciones.push(`\`[${i}]\` ${nombre}`);
+        }
+      }
+      await logEmbed(
+        `📦 Menú Abierto: ${titulo}`,
+        opciones.length > 0 ? opciones.slice(0, 15).join('\n') : 'Menú vacío',
+        COLORES.INFO
+      );
     });
 
     async function bucleBusqueda() {
@@ -321,6 +446,24 @@ function ejecutarEnServidor(serverConfig) {
               `Detectados **${candidatos.length}** jugadores nuevos en **${serverConfig.host}**. Filtrando cuentas Premium...`,
               COLORES.INFO
             );
+          }
+
+          // Salto rápido si la sala está totalmente vacía
+          if (candidatos.length === 0) {
+            await logEmbed(
+              '🏜️ Sala Vacía',
+              `No hay jugadores disponibles en **${serverConfig.host}**. Saltando al siguiente servidor en 20s (usa \`!say\` si quieres moverlo antes)...`,
+              COLORES.ALERTA
+            );
+            await delay(20000);
+            if (activo && !objetivoActual) {
+              const nuevos = Object.keys(bot.players).filter((n) => n !== bot.username && !contactadosGlobal.has(n));
+              if (nuevos.length === 0) {
+                finalizarSesion();
+                return;
+              }
+            }
+            continue;
           }
 
           let descartadosEnRonda = 0;
@@ -363,15 +506,21 @@ function ejecutarEnServidor(serverConfig) {
             break;
           }
 
+          // Salto rápido si todos los de la sala eran no-premium
           if (!objetivoActual && descartadosEnRonda > 0) {
             await logEmbed(
-              '📊 Resultado del Escaneo',
-              `Se revisaron **${descartadosEnRonda}** jugadores en esta sala y ninguno era Premium. Esperando nuevos jugadores...`,
+              '📊 Sala Sin Cuentas Premium',
+              `Se revisaron **${descartadosEnRonda}** jugadores y ninguno era Premium. Saltando al siguiente servidor en 20s...`,
               COLORES.ALERTA
             );
+            await delay(20000);
+            if (activo && !objetivoActual) {
+              finalizarSesion();
+              return;
+            }
           }
         }
-        await delay(12000);
+        await delay(10000);
       }
     }
 
@@ -441,6 +590,10 @@ function ejecutarEnServidor(serverConfig) {
       if (capturandoInicial) {
         mensajesIniciales.push(limpio);
         return;
+      }
+
+      if (espejoChatGeneral) {
+        await logEmbed(`💬 Chat [${serverConfig.host}]`, `\`${limpio}\``, COLORES.INFO);
       }
 
       if (!objetivoActual || !activo) return;
@@ -575,6 +728,7 @@ process.on('unhandledRejection', async (reason) => {
 
 // --- ARRANQUE ---
 async function iniciarAgente() {
+  iniciarControlRemotoDiscord();
   await logEmbed('🚀 Agente Reclutador Iniciado', 'Leyendo lista de servidores y comenzando búsqueda...', COLORES.EXITO);
   while (true) {
     const listaServidores = cargarServidores();
