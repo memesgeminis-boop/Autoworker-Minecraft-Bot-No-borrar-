@@ -148,8 +148,12 @@ function ejecutarEnServidor(serverConfig) {
     bot.loadPlugin(pathfinder);
     bot.loadPlugin(pvp);
 
-    bot.pvp.meleeAttackRate.max = 12;
-    bot.pvp.viewDistance = 8;
+    if (bot.pvp && bot.pvp.meleeAttackRate) {
+      bot.pvp.meleeAttackRate.max = 12;
+    }
+    if (bot.pvp) {
+      bot.pvp.viewDistance = 8;
+    }
 
     let objetivoActual = null;
     let historialPrivado = [];
