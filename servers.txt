@@ -1,1 +1,20 @@
+# ==========================================
+# SERVIDORES EN ESPAÑOL (COMPATIBLES)
+# ==========================================
+play.latinplay.net | 1.20.4 | es | npc:practice
+play.nauticmc.net | 1.20.4 | es | brujula
+play.minelatino.com | 1.8.9 | es | brujula
+mc.supercraft.es | 1.8.9 | es | brujula
+mc.zonacraft.es | 1.8.9 | es | brujula
+mc.survivaldub.com | 1.8.9 | es | brujula
+mc.hylexmc.net | 1.20.4 | es | brujula
+
+# ==========================================
+# SERVIDORES EN INGLÉS (COMPATIBLES)
+# ==========================================
+pika.host | 1.8.9 | en | brujula
+jartex.fun | 1.8.9 | en | brujula
+blocksmc.com | 1.8.9 | en | brujula
+play.extremecraft.net | 1.20.4 | en | brujula
+play.applemc.fun | 1.20.4 | en | brujula
 
