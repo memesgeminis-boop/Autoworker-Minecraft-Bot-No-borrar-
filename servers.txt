@@ -1,30 +1,11 @@
-# ==========================================
-# SERVIDORES EN ESPAÑOL (LATAM / ESPAÑA)
-# ==========================================
-mc.akarcraft.es | 1.20.4 | es | /practice
-mc.librecraft.com | 1.20.4 | es | /practice
-mc.hydracraft.es | 1.20.4 | es | /practice
-play.minelatino.com | 1.20.4 | es | /practice
-mc.zonacraft.es | 1.20.4 | es | /practice
-play.nauticmc.net | 1.20.4 | es | /practice
-mc.supercraft.es | 1.20.4 | es | /practice
-play.soulcraft.es | 1.20.4 | es | /practice
-mc.hylexmc.net | 1.20.4 | es | /practice
-play.latinplay.net | 1.20.4 | es | /practice
-mc.minebox.es | 1.20.4 | es | /kitpvp
-mc.survivaldub.com | 1.20.4 | es | /practice
-
-# ==========================================
-# SERVIDORES EN INGLÉS (INTERNACIONALES)
-# ==========================================
 pika.host | 1.8.9 | en | /practice
 jartex.fun | 1.8.9 | en | /practice
 blocksmc.com | 1.8.9 | en | /practice
 play.syuu.net | 1.8.9 | en | /practice
-herobrine.org | 1.20.4 | en | /practice
-mc.gamster.org | 1.8.9 | en | /practice
-play.extremecraft.net | 1.20.4 | en | /practice
-play.applemc.fun | 1.20.4 | en | /practice
-mc.mineaqua.org | 1.8.9 | en | /practice
-play.kicksnetwork.com | 1.8.9 | en | /practice
-play.redesky.com | 1.8.9 | en | /practice
+mc.librecraft.com | 1.8.9 | es | /practice
+mc.hydracraft.es | 1.8.9 | es | /practice
+play.minelatino.com | 1.8.9 | es | /practice
+mc.zonacraft.es | 1.8.9 | es | /practice
+play.nauticmc.net | 1.8.9 | es | /practice
+mc.supercraft.es | 1.8.9 | es | /practice
+mc.survivaldub.com | 1.8.9 | es | /practice
