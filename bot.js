@@ -125,7 +125,7 @@ function cargarServidores() {
       const [host, version, lang, comando] = linea.split('|').map((s) => s.trim());
       return {
         host,
-        version: version || '1.20.4',
+        version: version || '1.8.9',
         lang: lang || 'es',
         comando: comando && comando.toLowerCase() !== 'ninguno' ? comando : null
       };
@@ -236,19 +236,46 @@ function ejecutarEnServidor(serverConfig) {
     let objetivoActual = null;
     let historialPrivado = [];
     let activo = true;
+    let entroAlMundo = false;
+    let terminado = false;
     let modoCombate = { activo: false, rival: null, corazonesLimite: 0, soloPuno: false };
     let mensajesIniciales = [];
     let capturandoInicial = true;
+    let timerRotacion = null;
 
-    const minutos = parseInt(process.env.MINUTOS_POR_SERVER || '10', 10);
-    const timerRotacion = setTimeout(async () => {
-      await logEmbed('⏱️ Rotación de Servidor', `Tiempo cumplido (${minutos} min) en **${serverConfig.host}**. Saltando al siguiente...`, COLORES.INFO);
+    const finalizarSesion = () => {
+      if (terminado) return;
+      terminado = true;
       activo = false;
-      bot.quit();
+      clearTimeout(timerConexion);
+      if (timerRotacion) clearTimeout(timerRotacion);
+      try { bot.end(); } catch (_) {}
       resolve();
-    }, minutos * 60 * 1000);
+    };
+
+    // Si en 15 segundos no logra entrar (bloqueo silencioso o IP caída), salta al siguiente server
+    const timerConexion = setTimeout(async () => {
+      if (!entroAlMundo && !terminado) {
+        await logEmbed(
+          '⏳ Tiempo de Conexión Agotado',
+          `**${serverConfig.host}** no respondió en 15s (posible bloqueo de IP nube). Saltando al siguiente...`,
+          COLORES.ALERTA
+        );
+        finalizarSesion();
+      }
+    }, 15000);
 
     bot.once('spawn', async () => {
+      if (terminado) return;
+      entroAlMundo = true;
+      clearTimeout(timerConexion);
+
+      const minutos = parseInt(process.env.MINUTOS_POR_SERVER || '10', 10);
+      timerRotacion = setTimeout(async () => {
+        await logEmbed('⏱️ Rotación de Servidor', `Tiempo cumplido (${minutos} min) en **${serverConfig.host}**. Saltando al siguiente...`, COLORES.INFO);
+        finalizarSesion();
+      }, minutos * 60 * 1000);
+
       bot.pathfinder.setMovements(new Movements(bot));
 
       await delay(3000);
@@ -516,18 +543,14 @@ function ejecutarEnServidor(serverConfig) {
     }
 
     bot.on('kicked', async (reason) => {
-      clearTimeout(timerRotacion);
-      activo = false;
       const motivoLimpio = limpiarTextoMC(reason);
       await logEmbed('🚫 Expulsado del Servidor', `**Host:** \`${serverConfig.host}\`\n**Motivo:**\n\`\`\`${motivoLimpio}\`\`\``, COLORES.ERROR);
-      resolve();
+      finalizarSesion();
     });
 
     bot.on('error', async (err) => {
-      clearTimeout(timerRotacion);
-      activo = false;
       await logEmbed('💥 Error de Conexión', `**Host:** \`${serverConfig.host}\`\n**Detalle:** \`${err.message}\``, COLORES.ERROR);
-      resolve();
+      finalizarSesion();
     });
   });
 }
