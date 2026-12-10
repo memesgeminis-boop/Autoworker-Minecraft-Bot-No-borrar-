@@ -60,7 +60,6 @@ function extraerNombreItem(item) {
   let nombre = limpiarTextoMC(item.customName || item.displayName || item.name);
   if (!nombre || nombre === ' ' || nombre === 'Sin detalles') return null;
 
-  // Extraer también la descripción (Lore) si el servidor pone el nombre de la modalidad ahí
   let loreTexto = '';
   try {
     const lore = item.nbt?.value?.display?.value?.Lore?.value?.value;
@@ -172,21 +171,38 @@ function obtenerNPCsCercanos(bot) {
 }
 
 function leerEstadoCompletoBot(bot) {
-  // 1. Hotbar (slots 0 al 8)
   const hotbar = [];
+  let tieneItemsDeLobby = false;
+
   for (let i = 0; i <= 8; i++) {
     const desc = extraerNombreItem(bot.inventory.slots[36 + i]);
-    if (desc) hotbar.push(`[Slot ${i}] ${desc}`);
+    if (desc) {
+      hotbar.push(`[Slot ${i}] ${desc}`);
+      const low = desc.toLowerCase();
+      if (
+        low.includes('menú') ||
+        low.includes('menu') ||
+        low.includes('modalidad') ||
+        low.includes('cosmético') ||
+        low.includes('cosmetic') ||
+        low.includes('selector') ||
+        low.includes('lobby') ||
+        low.includes('juegos') ||
+        low.includes('games') ||
+        low.includes('click derecho') ||
+        low.includes('right click')
+      ) {
+        tieneItemsDeLobby = true;
+      }
+    }
   }
 
-  // 2. Inventario interno (slots 9 al 35)
   const mochila = [];
   for (let i = 9; i <= 35; i++) {
     const desc = extraerNombreItem(bot.inventory.slots[i]);
     if (desc) mochila.push(`[Inv ${i}] ${desc}`);
   }
 
-  // 3. Ventana / Menú abierto (si hay alguno)
   let menuAbierto = 'Ninguno';
   if (bot.currentWindow) {
     const titulo = limpiarTextoMC(bot.currentWindow.title) || 'Menú';
@@ -198,12 +214,10 @@ function leerEstadoCompletoBot(bot) {
     menuAbierto = `Título: "${titulo}" | Ítems: ${opciones.length > 0 ? opciones.join(', ') : 'Sin ítems útiles'}`;
   }
 
-  // 4. NPCs cercanos
   const npcs = obtenerNPCsCercanos(bot)
     .slice(0, 12)
     .map((n, idx) => `[NPC ${idx}] ${n.nombre} (${n.distancia}m)`);
 
-  // 5. Jugadores reales en sala
   const jugadores = Object.keys(bot.players).filter((n) => n !== bot.username && !n.startsWith('CIT-'));
 
   return {
@@ -211,44 +225,54 @@ function leerEstadoCompletoBot(bot) {
     mochila: mochila.length > 0 ? mochila.join(', ') : 'Vacía',
     menuAbierto,
     npcs: npcs.length > 0 ? npcs.join(', ') : 'Ninguno',
-    jugadoresCount: jugadores.length
+    jugadoresCount: jugadores.length,
+    tieneItemsDeLobby
   };
 }
 
-// --- CEREBRO IA NAVEGADOR (DECIDE CLICS, BRÚJULAS Y NPCs SOLO) ---
+// --- CEREBRO IA NAVEGADOR ---
 async function decidirNavegacionIA(serverHost, estado, historialPasos) {
-  const prompt = `Eres el cerebro de navegación automática de un bot de Minecraft. Tu objetivo es salir del lobby de entrada y entrar a una modalidad PvP activa (Practice, KitPvP, ArenaPvP, Duels, FFA o Survival PvP) donde haya jugadores para hablar.
+  const prompt = `Eres el cerebro de navegación de un bot de Minecraft. Estás intentando salir del Lobby y entrar a una modalidad PvP activa (Practice, KitPvP, ArenaPvP, Duels, FFA o Survival PvP).
 
-Servidor actual: ${serverHost}
+Servidor: ${serverHost}
 Jugadores visibles ahora mismo: ${estado.jugadoresCount}
-Hotbar (barra rápida): ${estado.hotbar}
+¿Tiene ítems de Lobby en la mano?: ${estado.tieneItemsDeLobby ? 'SÍ (AÚN ESTÁ EN EL LOBBY, PROHIBIDO DECIR LISTO)' : 'NO'}
+Hotbar (slots 0-8): ${estado.hotbar}
 Inventario interno: ${estado.mochila}
 Menú/Cofre abierto en pantalla: ${estado.menuAbierto}
-NPCs cercanos en el lobby: ${estado.npcs}
-Acciones ya intentadas en este servidor: ${historialPasos.length > 0 ? historialPasos.join(' -> ') : 'Ninguna'}
+NPCs cercanos: ${estado.npcs}
+Acciones ya ejecutadas: ${historialPasos.length > 0 ? historialPasos.join(' -> ') : 'Ninguna'}
 
-Analiza todo y responde ÚNICAMENTE con UNA de estas acciones exactas (sin explicaciones):
-- CLICK_MENU:<numero> (si hay un menú abierto en pantalla: elige la casilla de Practice, PvP, Duels, FFA, Espada o el primer Lobby/Sala disponible; NO repitas una casilla que no funcionó)
-- USAR_SLOT:<0-8> (si NO hay menú abierto y ves en la Hotbar una brújula, reloj, estrella, espada o ítem de "Menú Principal / Modalidades / Juegos")
-- TOCAR_NPC:<numero> (si no hay brújula útil pero ves un NPC de Practice, PvP, Duels o Modalidades)
-- COMANDO:<comando> (si no hay menú, ni brújula, ni NPC útil; ej. COMANDO:/practice o COMANDO:/kitpvp)
-- LISTO (si la hotbar ya tiene armas/kits de combate como espada básica, arco, pociones, comida o si ya estás dentro de la arena con jugadores)`;
+REGLAS OBLIGATORIAS:
+1. Si hay un Menú/Cofre abierto en pantalla, responde CLICK_MENU:<numero> eligiendo la casilla de Practice, PvP, Duels, FFA, Espada o el primer Lobby/Sala disponible (nunca repitas una casilla que ya probaste y te dejó en el lobby).
+2. Si NO hay menú abierto y ves en la Hotbar un ítem de "Menú Principal", "Modalidades", "Selector", "Juegos", Brújula o "Click derecho", DEBES responder USAR_SLOT:<0-8> (por ejemplo USAR_SLOT:0). ¡NO respondas LISTO!
+3. Si NO hay menú ni ítem de menú en hotbar, pero hay un NPC de Practice/PvP/Modalidades, responde TOCAR_NPC:<numero>.
+4. Solo puedes responder LISTO cuando YA NO tengas ítems de lobby en la hotbar (por ejemplo ya tienes espada/kit de combate o inventario vacío dentro de la modalidad) Y haya jugadores o ya hayas entrado.`;
 
   try {
     const res = await ai.models.generateContent({
       model: 'gemini-2.5-flash',
       contents: prompt
     });
-    return res.text.trim().split('\n')[0].trim();
+    const decision = res.text.trim().split('\n')[0].trim();
+    // Seguro extra: si la IA dice LISTO teniendo aún ítems de lobby en la hotbar, forzar USAR_SLOT:0
+    if (decision === 'LISTO' && estado.tieneItemsDeLobby) {
+      return 'USAR_SLOT:0';
+    }
+    return decision;
   } catch (_) {
     try {
       const resLite = await ai.models.generateContent({
         model: 'gemini-2.5-flash-lite',
         contents: prompt
       });
-      return resLite.text.trim().split('\n')[0].trim();
+      const decisionLite = resLite.text.trim().split('\n')[0].trim();
+      if (decisionLite === 'LISTO' && estado.tieneItemsDeLobby) {
+        return 'USAR_SLOT:0';
+      }
+      return decisionLite;
     } catch (_) {
-      return 'LISTO';
+      return estado.tieneItemsDeLobby ? 'USAR_SLOT:0' : 'LISTO';
     }
   }
 }
@@ -476,17 +500,17 @@ function ejecutarEnServidor(serverConfig) {
       bot.chat(`/login ${process.env.MC_PASSWORD}`);
       await delay(3000);
 
-      // --- BUCLE DE NAVEGACIÓN AUTÓNOMA POR IA (HASTA 5 PASOS DE MENÚ/NPC) ---
+      // --- BUCLE DE NAVEGACIÓN AUTÓNOMA POR IA (HASTA 6 PASOS DE MENÚ/NPC) ---
       const historialNavegacion = [];
-      for (let paso = 1; paso <= 5; paso++) {
+      for (let paso = 1; paso <= 6; paso++) {
         if (!activo) return;
         const estado = leerEstadoCompletoBot(bot);
         const decision = await decidirNavegacionIA(serverConfig.host, estado, historialNavegacion);
         historialNavegacion.push(decision);
 
         await logEmbed(
-          `🧠 IA Navegando (Paso ${paso}/5)`,
-          `**Hotbar:** \`${estado.hotbar.slice(0, 120)}\`\n**Decisión IA:** \`${decision}\``,
+          `🧠 IA Navegando (Paso ${paso}/6)`,
+          `**Hotbar:** \`${estado.hotbar.slice(0, 110)}\`\n**Menú:** \`${estado.menuAbierto.slice(0, 140)}\`\n**Decisión IA:** \`${decision}\``,
           COLORES.INFO
         );
 
