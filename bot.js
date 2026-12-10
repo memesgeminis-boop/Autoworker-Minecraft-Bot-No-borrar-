@@ -203,7 +203,6 @@ Reglas estrictas:
   }
   return historial.length <= 2 ? 'va bro, pasa tu ds y te agrego para coordinar' : '[CAPTURADO] listo bro ya te mando soli en un toque';
 }
-
 // --- SESIÓN EN UN SERVIDOR ---
 function ejecutarEnServidor(serverConfig) {
   return new Promise(async (resolve) => {
@@ -412,7 +411,6 @@ function ejecutarEnServidor(serverConfig) {
       const limpio = limpiarTextoMC(message);
       if (!limpio) return;
 
-      // Guardar mensajes del sistema durante los primeros segundos al entrar
       if (capturandoInicial) {
         mensajesIniciales.push(limpio);
         return;
