@@ -17,7 +17,6 @@ function limpiarTextoMC(raw) {
   if (!raw) return 'Sin detalles';
   let texto = typeof raw === 'string' ? raw : JSON.stringify(raw);
 
-  // Si viene en formato JSON de chat de Minecraft, extraer solo los textos
   if (texto.trim().startsWith('{') || texto.trim().startsWith('[')) {
     try {
       const obj = typeof raw === 'string' ? JSON.parse(raw) : raw;
@@ -35,7 +34,6 @@ function limpiarTextoMC(raw) {
     } catch (_) {}
   }
 
-  // Quitar códigos de color (§a, §l, etc.), links sueltos y saltos dobles
   return texto
     .replace(/§[0-9a-fk-or]/gi, '')
     .replace(/https?:\/\/\S+/gi, '[link oculto]')
@@ -240,6 +238,8 @@ function ejecutarEnServidor(serverConfig) {
     let historialPrivado = [];
     let activo = true;
     let modoCombate = { activo: false, rival: null, corazonesLimite: 0, soloPuno: false };
+    let mensajesIniciales = [];
+    let capturandoInicial = true;
 
     const minutos = parseInt(process.env.MINUTOS_POR_SERVER || '10', 10);
     const timerRotacion = setTimeout(async () => {
@@ -250,7 +250,6 @@ function ejecutarEnServidor(serverConfig) {
     }, minutos * 60 * 1000);
 
     bot.once('spawn', async () => {
-      await logEmbed('✅ Sesión Iniciada', `Bot dentro de **${serverConfig.host}**`, COLORES.EXITO);
       bot.pathfinder.setMovements(new Movements(bot));
 
       await delay(3000);
@@ -260,21 +259,45 @@ function ejecutarEnServidor(serverConfig) {
       await delay(3500);
 
       if (serverConfig.comando) {
-        await logEmbed('➡️ Entrando a Modalidad', `Ejecutando comando \`${serverConfig.comando}\``, COLORES.INFO);
         bot.chat(serverConfig.comando);
         await delay(4500);
       }
+
+      capturandoInicial = false;
+      const logChatLobby = mensajesIniciales.length > 0
+        ? mensajesIniciales.slice(-6).join('\n')
+        : 'Sin mensajes del servidor al entrar';
+
+      await logEmbed(
+        `✅ Dentro de ${serverConfig.host}`,
+        `Comando ejecutado: \`${serverConfig.comando || 'ninguno'}\``,
+        COLORES.EXITO,
+        [{ name: '📜 Chat inicial del servidor', value: `\`\`\`${logChatLobby.slice(0, 900)}\`\`\`` }]
+      );
 
       bucleBusqueda();
       bucleAntiAFK();
     });
 
     async function bucleBusqueda() {
+      let primerEscaneo = true;
+
       while (activo) {
         if (!objetivoActual && !modoCombate.activo) {
           const candidatos = Object.keys(bot.players).filter(
             (n) => n !== bot.username && !contactadosGlobal.has(n) && !n.startsWith('CIT-')
           );
+
+          if (primerEscaneo) {
+            primerEscaneo = false;
+            await logEmbed(
+              '🔎 Escaneando Sala',
+              `Detectados **${candidatos.length}** jugadores nuevos en **${serverConfig.host}**. Filtrando cuentas Premium...`,
+              COLORES.INFO
+            );
+          }
+
+          let descartadosEnRonda = 0;
 
           for (const candidato of candidatos) {
             if (!activo) break;
@@ -282,8 +305,9 @@ function ejecutarEnServidor(serverConfig) {
 
             const premium = await esCuentaPremium(candidato);
             if (!premium) {
-              await delay(500);
-              continue; // Descarta no-premium en silencio para no llenar de spam los logs
+              descartadosEnRonda++;
+              await delay(400);
+              continue;
             }
 
             objetivoActual = candidato;
@@ -312,8 +336,16 @@ function ejecutarEnServidor(serverConfig) {
 
             break;
           }
+
+          if (!objetivoActual && descartadosEnRonda > 0) {
+            await logEmbed(
+              '📊 Resultado del Escaneo',
+              `Se revisaron **${descartadosEnRonda}** jugadores en esta sala y ninguno era Premium. Esperando nuevos jugadores...`,
+              COLORES.ALERTA
+            );
+          }
         }
-        await delay(10000);
+        await delay(12000);
       }
     }
 
@@ -377,16 +409,24 @@ function ejecutarEnServidor(serverConfig) {
     }
 
     bot.on('messagestr', async (message) => {
+      const limpio = limpiarTextoMC(message);
+      if (!limpio) return;
+
+      // Guardar mensajes del sistema durante los primeros segundos al entrar
+      if (capturandoInicial) {
+        mensajesIniciales.push(limpio);
+        return;
+      }
+
       if (!objetivoActual || !activo) return;
 
       const esDeObjetivo =
-        message.includes(objetivoActual) &&
-        (message.includes('->') || message.includes('te susurra') || message.includes('whispers') || message.includes('msg'));
+        limpio.includes(objetivoActual) &&
+        (limpio.includes('->') || limpio.includes('te susurra') || limpio.includes('whispers') || limpio.includes('msg'));
 
       if (!esDeObjetivo) return;
 
-      const mensajeLimpio = limpiarTextoMC(message);
-      historialPrivado.push(`${objetivoActual}: ${mensajeLimpio}`);
+      historialPrivado.push(`${objetivoActual}: ${limpio}`);
 
       await delay(2500 + Math.random() * 2500);
 
@@ -402,7 +442,7 @@ function ejecutarEnServidor(serverConfig) {
           'Acordaron echar un 1v1',
           COLORES.CHAT,
           [
-            { name: `📥 ${objetivoActual}`, value: `\`${mensajeLimpio}\`` },
+            { name: `📥 ${objetivoActual}`, value: `\`${limpio}\`` },
             { name: '📤 Bot', value: `\`${textoLimpio}\`` }
           ]
         );
@@ -418,11 +458,11 @@ function ejecutarEnServidor(serverConfig) {
           `**${objetivoActual}** pasó su Discord.`,
           COLORES.EXITO,
           [
-            { name: `📥 ${objetivoActual}`, value: `\`${mensajeLimpio}\`` },
+            { name: `📥 ${objetivoActual}`, value: `\`${limpio}\`` },
             { name: '📤 Bot', value: `\`${textoFinal}\`` }
           ]
         );
-        await notificarCapturado(serverConfig.host, objetivoActual, mensajeLimpio);
+        await notificarCapturado(serverConfig.host, objetivoActual, limpio);
         objetivoActual = null;
         modoCombate.activo = false;
       } else if (respuesta.startsWith('[DESCARTAR]')) {
@@ -433,7 +473,7 @@ function ejecutarEnServidor(serverConfig) {
           `**${objetivoActual}** no mostró interés.`,
           COLORES.ALERTA,
           [
-            { name: `📥 ${objetivoActual}`, value: `\`${mensajeLimpio}\`` },
+            { name: `📥 ${objetivoActual}`, value: `\`${limpio}\`` },
             { name: '📤 Bot', value: `\`${textoFinal}\`` }
           ]
         );
@@ -447,7 +487,7 @@ function ejecutarEnServidor(serverConfig) {
           'Conversación en curso',
           COLORES.CHAT,
           [
-            { name: `📥 ${objetivoActual}`, value: `\`${mensajeLimpio}\`` },
+            { name: `📥 ${objetivoActual}`, value: `\`${limpio}\`` },
             { name: '📤 Bot', value: `\`${respuesta}\`` }
           ]
         );
