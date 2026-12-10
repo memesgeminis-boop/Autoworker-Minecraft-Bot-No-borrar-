@@ -2,7 +2,7 @@ require('dotenv').config();
 const fs = require('fs');
 const http = require('http');
 const mineflayer = require('mineflayer');
-const { pathfinder, Movements } = require('mineflayer-pathfinder');
+const { pathfinder, Movements, goals } = require('mineflayer-pathfinder');
 const pvp = require('mineflayer-pvp').plugin;
 const { GoogleGenAI } = require('@google/genai');
 const { Client, GatewayIntentBits } = require('discord.js');
@@ -18,6 +18,8 @@ let botActivoMC = null;
 let serverActualNombre = 'Ninguno';
 let forzarSaltoServer = null;
 let espejoChatGeneral = false;
+let controlManualActivo = false;
+let listaNPCsCache = [];
 
 // --- LIMPIADOR DE TEXTO/JSON DE MINECRAFT ---
 function limpiarTextoMC(raw) {
@@ -121,7 +123,73 @@ async function notificarCapturado(servidor, nickMC, mensajeDiscord) {
   }
 }
 
-// --- CONTROL REMOTO DESDE DISCORD (!help, !say, !usar, etc.) ---
+// --- FUNCIONES DE BRÚJULA Y NPCs ---
+function obtenerNPCsCercanos(bot) {
+  if (!bot || !bot.entity) return [];
+  const posBot = bot.entity.position;
+  const encontrados = [];
+
+  for (const id of Object.keys(bot.entities)) {
+    const ent = bot.entities[id];
+    if (!ent || ent === bot.entity) continue;
+    if (ent.type === 'player' || ent.type === 'mob' || ent.type === 'object') {
+      const dist = posBot.distanceTo(ent.position);
+      if (dist <= 35) {
+        const nombreRaw = ent.username || ent.displayName || ent.name || '';
+        const nombreLimpio = limpiarTextoMC(nombreRaw);
+        // Filtrar ítems tirados o flechas sin nombre
+        if (nombreLimpio && nombreLimpio !== 'item' && nombreLimpio !== 'arrow' && nombreLimpio !== 'experience_orb') {
+          encontrados.push({
+            entity: ent,
+            nombre: nombreLimpio,
+            distancia: Math.round(dist)
+          });
+        }
+      }
+    }
+  }
+
+  return encontrados.sort((a, b) => a.distancia - b.distancia);
+}
+
+async function irYTocarNPC(bot, npcObj) {
+  try {
+    await logEmbed('🚶 Caminando hacia NPC', `Yendo hacia **${npcObj.nombre}** (${npcObj.distancia}m)...`, COLORES.INFO);
+    const goal = new goals.GoalNear(npcObj.entity.position.x, npcObj.entity.position.y, npcObj.entity.position.z, 2);
+    bot.pathfinder.setGoal(goal);
+
+    // Esperar hasta llegar o máximo 7 segundos
+    for (let i = 0; i < 14; i++) {
+      await delay(500);
+      if (!bot.entity) return;
+      if (bot.entity.position.distanceTo(npcObj.entity.position) <= 3.2) break;
+    }
+
+    bot.pathfinder.setGoal(null);
+    await bot.lookAt(npcObj.entity.position.offset(0, 1.5, 0));
+    await delay(300);
+    await bot.activateEntity(npcObj.entity);
+    await logEmbed('👆 NPC Tocado', `Se interactuó con **${npcObj.nombre}**`, COLORES.EXITO);
+  } catch (err) {
+    await logEmbed('⚠️ Error tocando NPC', `\`${err.message}\``, COLORES.ALERTA);
+  }
+}
+
+async function usarBrujulaAutomatica(bot) {
+  for (let i = 0; i <= 8; i++) {
+    const item = bot.inventory.slots[36 + i];
+    if (item && (item.name.includes('compass') || item.name.includes('watch') || item.name.includes('star') || item.name.includes('sword'))) {
+      bot.setQuickBarSlot(i);
+      await delay(400);
+      bot.activateItem();
+      await logEmbed('🧭 Brújula Activada', `Abriendo selector del slot **${i}** (\`${item.name}\`)...`, COLORES.INFO);
+      return true;
+    }
+  }
+  return false;
+}
+
+// --- CONTROL REMOTO DESDE DISCORD (!help, !npcs, !npc, !usar, etc.) ---
 function iniciarControlRemotoDiscord() {
   if (!process.env.DISCORD_TOKEN) {
     console.log('Sin DISCORD_TOKEN: modo solo monitoreo por webhook.');
@@ -145,6 +213,9 @@ function iniciarControlRemotoDiscord() {
     if (process.env.DISCORD_CHANNEL_ID && msg.channel.id !== process.env.DISCORD_CHANNEL_ID) return;
     if (!msg.content.startsWith('!')) return;
 
+    // Pausar el salto automático por sala vacía mientras tú maniobras
+    controlManualActivo = true;
+
     const partes = msg.content.trim().split(' ');
     const cmd = partes[0].toLowerCase();
     const arg = partes.slice(1).join(' ');
@@ -155,13 +226,14 @@ function iniciarControlRemotoDiscord() {
         `Servidor actual: **${serverActualNombre}** | Estado: ${botActivoMC ? '🟢 Conectado' : '🔴 Desconectado'}`,
         COLORES.INFO,
         [
-          { name: '`!say <texto/comando>`', value: 'Envía un mensaje o comando al chat (ej. `!say /server practice`)' },
+          { name: '`!npcs`', value: 'Lista los NPCs/personajes cercanos en el lobby con su número' },
+          { name: '`!npc <num>`', value: 'Camina hasta ese NPC y lo toca para entrar a la modalidad' },
           { name: '`!inv`', value: 'Muestra los ítems en la barra rápida (slots 0-8)' },
-          { name: '`!slot <0-8>`', value: 'Selecciona una casilla de la barra rápida' },
-          { name: '`!usar`', value: 'Hace clic derecho con el ítem en mano (abre brújulas/menús)' },
-          { name: '`!click <casilla>`', value: 'Hace clic dentro de un menú abierto (ej. `!click 13`)' },
-          { name: '`!chat on / off`', value: 'Muestra u oculta el chat público del server en Discord' },
-          { name: '`!next`', value: 'Salta inmediatamente al siguiente servidor de la lista' }
+          { name: '`!slot <0-8>` / `!usar`', value: 'Selecciona una casilla (ej. brújula) y da clic derecho' },
+          { name: '`!click <casilla>`', value: 'Hace clic dentro del menú abierto (ej. `!click 13`)' },
+          { name: '`!say <texto>`', value: 'Escribe un mensaje o comando en el chat' },
+          { name: '`!chat on / off`', value: 'Activa o apaga el chat público en vivo en Discord' },
+          { name: '`!next`', value: 'Salta inmediatamente al siguiente servidor' }
         ]
       );
       return;
@@ -172,7 +244,25 @@ function iniciarControlRemotoDiscord() {
       return;
     }
 
-    if (cmd === '!say') {
+    if (cmd === '!npcs') {
+      listaNPCsCache = obtenerNPCsCercanos(botActivoMC);
+      if (listaNPCsCache.length === 0) {
+        await logEmbed('🧍 Sin NPCs Cercanos', 'No se detectaron NPCs alrededor. Prueba con `!inv` y `!usar` por si usan brújula.', COLORES.ALERTA);
+        return;
+      }
+      const texto = listaNPCsCache
+        .slice(0, 15)
+        .map((n, idx) => `**[${idx}]** ${n.nombre} _(${n.distancia}m)_`)
+        .join('\n');
+      await logEmbed('🧍 NPCs Detectados en el Lobby', `${texto}\n\n_Usa \`!npc <num>\` para caminar y tocar uno._`, COLORES.INFO);
+    } else if (cmd === '!npc') {
+      const idx = parseInt(arg, 10);
+      if (isNaN(idx) || !listaNPCsCache[idx]) {
+        await logEmbed('⚠️ Número Inválido', 'Primero usa `!npcs` para ver la lista numerada.', COLORES.ALERTA);
+        return;
+      }
+      await irYTocarNPC(botActivoMC, listaNPCsCache[idx]);
+    } else if (cmd === '!say') {
       if (!arg) return;
       botActivoMC.chat(arg);
       await logEmbed('⌨️ Comando Enviado', `El bot escribió: \`${arg}\``, COLORES.EXITO);
@@ -191,7 +281,7 @@ function iniciarControlRemotoDiscord() {
       await logEmbed('🖐️ Slot Cambiado', `Mano puesta en casilla **${num}**`, COLORES.EXITO);
     } else if (cmd === '!usar') {
       botActivoMC.activateItem();
-      await logEmbed('🖱️ Clic Derecho Ejecutado', 'Se usó el ítem de la mano (si abrió un menú, revisa sus casillas con `!click <num>`).', COLORES.EXITO);
+      await logEmbed('🖱️ Clic Derecho Ejecutado', 'Se usó el ítem de la mano.', COLORES.EXITO);
     } else if (cmd === '!click') {
       const slot = parseInt(arg, 10);
       if (isNaN(slot)) return;
@@ -308,6 +398,7 @@ Reglas estrictas:
 function ejecutarEnServidor(serverConfig) {
   return new Promise(async (resolve) => {
     serverActualNombre = serverConfig.host;
+    controlManualActivo = false;
 
     await logEmbed(
       '🌐 Conectando a Servidor',
@@ -346,6 +437,7 @@ function ejecutarEnServidor(serverConfig) {
     let mensajesIniciales = [];
     let capturandoInicial = true;
     let timerRotacion = null;
+    let autoNavegandoMenu = false;
 
     const finalizarSesion = () => {
       if (terminado) return;
@@ -385,15 +477,45 @@ function ejecutarEnServidor(serverConfig) {
 
       bot.pathfinder.setMovements(new Movements(bot));
 
-      await delay(3000);
+      // Pequeño movimiento inicial para pasar filtros antibot de gravedad/posición
+      await delay(1000);
+      bot.setControlState('forward', true);
+      bot.setControlState('jump', true);
+      await delay(900);
+      bot.setControlState('forward', false);
+      bot.setControlState('jump', false);
+
+      await delay(2000);
       bot.chat(`/register ${process.env.MC_PASSWORD} ${process.env.MC_PASSWORD}`);
       await delay(1500);
       bot.chat(`/login ${process.env.MC_PASSWORD}`);
       await delay(3500);
 
+      // Ejecutar navegación según servers.txt (brujula, npc:nombre o /comando)
       if (serverConfig.comando) {
-        bot.chat(serverConfig.comando);
-        await delay(4500);
+        const cmdLower = serverConfig.comando.toLowerCase();
+        if (cmdLower === 'brujula') {
+          autoNavegandoMenu = true;
+          const usoOk = await usarBrujulaAutomatica(bot);
+          if (!usoOk) {
+            await logEmbed('⚠️ Sin Brújula', 'No se encontró brújula en la hotbar. Usa `!npcs` para ver personajes en el lobby.', COLORES.ALERTA);
+          }
+          await delay(4000);
+          autoNavegandoMenu = false;
+        } else if (cmdLower.startsWith('npc:')) {
+          const filtro = cmdLower.replace('npc:', '').trim();
+          const npcs = obtenerNPCsCercanos(bot);
+          const objetivoNPC = npcs.find((n) => n.nombre.toLowerCase().includes(filtro) || n.nombre.toLowerCase().includes('pvp'));
+          if (objetivoNPC) {
+            await irYTocarNPC(bot, objetivoNPC);
+            await delay(4000);
+          } else {
+            await logEmbed('⚠️ NPC no encontrado', `No se vio NPC de "${filtro}". Usa \`!npcs\` para ver la lista manual.`, COLORES.ALERTA);
+          }
+        } else {
+          bot.chat(serverConfig.comando);
+          await delay(4500);
+        }
       }
 
       capturandoInicial = false;
@@ -403,7 +525,7 @@ function ejecutarEnServidor(serverConfig) {
 
       await logEmbed(
         `✅ Dentro de ${serverConfig.host}`,
-        `Comando ejecutado: \`${serverConfig.comando || 'ninguno'}\` (Usa \`!help\` para control remoto)`,
+        `Modo de entrada: \`${serverConfig.comando || 'ninguno'}\` (Usa \`!npcs\` o \`!inv\` si sigue en lobby)`,
         COLORES.EXITO,
         [{ name: '📜 Chat inicial del servidor', value: `\`\`\`${logChatLobby.slice(0, 900)}\`\`\`` }]
       );
@@ -412,22 +534,39 @@ function ejecutarEnServidor(serverConfig) {
       bucleAntiAFK();
     });
 
-    // Avisar si se abre una ventana/menú al usar brújula
+    // Detector de menús abiertos (brújulas / selectores de lobby)
     bot.on('windowOpen', async (window) => {
       const titulo = limpiarTextoMC(window.title);
       const opciones = [];
-      for (let i = 0; i < Math.min(window.slots.length, 45); i++) {
+      let slotElegido = -1;
+
+      for (let i = 0; i < Math.min(window.slots.length, 54); i++) {
         const item = window.slots[i];
         if (item) {
           const nombre = limpiarTextoMC(item.customName || item.displayName || item.name);
           opciones.push(`\`[${i}]\` ${nombre}`);
+
+          const low = nombre.toLowerCase();
+          if (slotElegido === -1 && (low.includes('practice') || low.includes('pvp') || low.includes('duel') || low.includes('arena') || low.includes('lobby #1') || low.includes('sala 1'))) {
+            slotElegido = i;
+          }
         }
       }
+
       await logEmbed(
         `📦 Menú Abierto: ${titulo}`,
-        opciones.length > 0 ? opciones.slice(0, 15).join('\n') : 'Menú vacío',
+        opciones.length > 0 ? opciones.slice(0, 18).join('\n') : 'Menú vacío',
         COLORES.INFO
       );
+
+      // Si está en modo brújula automática, clica la modalidad o sub-lobby automáticamente
+      if (autoNavegandoMenu && slotElegido !== -1) {
+        await delay(1000);
+        try {
+          await bot.clickWindow(slotElegido, 0, 0);
+          await logEmbed('🖱️ Selección Automática', `Clic automático en casilla **[${slotElegido}]**`, COLORES.EXITO);
+        } catch (_) {}
+      }
     });
 
     async function bucleBusqueda() {
@@ -448,21 +587,23 @@ function ejecutarEnServidor(serverConfig) {
             );
           }
 
-          // Salto rápido si la sala está totalmente vacía
           if (candidatos.length === 0) {
-            await logEmbed(
-              '🏜️ Sala Vacía',
-              `No hay jugadores disponibles en **${serverConfig.host}**. Saltando al siguiente servidor en 20s (usa \`!say\` si quieres moverlo antes)...`,
-              COLORES.ALERTA
-            );
-            await delay(20000);
-            if (activo && !objetivoActual) {
-              const nuevos = Object.keys(bot.players).filter((n) => n !== bot.username && !contactadosGlobal.has(n));
-              if (nuevos.length === 0) {
-                finalizarSesion();
-                return;
+            if (!controlManualActivo) {
+              await logEmbed(
+                '🏜️ Sala Vacía',
+                `No hay jugadores disponibles en **${serverConfig.host}**. Saltando en 20s (escribe \`!npcs\` o \`!inv\` para cancelar el salto y moverlo)...`,
+                COLORES.ALERTA
+              );
+              await delay(20000);
+              if (activo && !objetivoActual && !controlManualActivo) {
+                const nuevos = Object.keys(bot.players).filter((n) => n !== bot.username && !contactadosGlobal.has(n));
+                if (nuevos.length === 0) {
+                  finalizarSesion();
+                  return;
+                }
               }
             }
+            await delay(10000);
             continue;
           }
 
@@ -506,15 +647,14 @@ function ejecutarEnServidor(serverConfig) {
             break;
           }
 
-          // Salto rápido si todos los de la sala eran no-premium
-          if (!objetivoActual && descartadosEnRonda > 0) {
+          if (!objetivoActual && descartadosEnRonda > 0 && !controlManualActivo) {
             await logEmbed(
               '📊 Sala Sin Cuentas Premium',
               `Se revisaron **${descartadosEnRonda}** jugadores y ninguno era Premium. Saltando al siguiente servidor en 20s...`,
               COLORES.ALERTA
             );
             await delay(20000);
-            if (activo && !objetivoActual) {
+            if (activo && !objetivoActual && !controlManualActivo) {
               finalizarSesion();
               return;
             }
