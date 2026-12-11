@@ -436,29 +436,29 @@ async function esCuentaPremium(username) {
   }
 }
 
-// --- CEREBRO IA CONVERSACIONAL (ENFOCADO EN PVP / TORNEO CHILL) ---
+// --- CEREBRO IA CONVERSACIONAL (NATURAL, SIN ASUSTAR NI DECIR "CHILL") ---
 async function pensarRespuesta(nickObjetivo, historial, idioma) {
   const instrucciones = idioma === 'en'
-    ? `You are a chill Minecraft player (whether in Practice, Survival, or PvP) looking for skilled/chill players who are good at PvP and down to team up or play in a chill tournament/practice, and get their Discord. You are DMing (/msg) ${nickObjetivo}.
+    ? `You are a normal, friendly Minecraft player looking for someone to play together and add on Discord. You are DMing (/msg) ${nickObjetivo}.
 Chat history:
 ${historial.join('\n')}
 
 Rules:
-1. Sound like a real young gamer: lowercase, short (max 12 words), natural slang ("yo", "bro", "gg", "down", "bet").
-2. Ask if they are good at PvP or if they want to practice/team up for a chill tournament/duo.
-3. If they want to 1v1 or test skill first (e.g. "1v1", "fist only", "to 5 hearts"), accept naturally and add AT THE END: [DUELO:puño=true/false:corazones=NUMBER] (0 if no heart limit).
-4. Once they seem chill or interested, ask for their Discord ("drop ur discord so i can add u").
+1. Write like a real normal gamer: lowercase, short (max 10 words), casual ("yo", "bro", "gg", "bet", "sure"). NEVER use the word "chill" and NEVER mention tournaments or send links.
+2. Build quick rapport first (ask if they play solo, if they do pvp, or how the server is) before asking for their Discord.
+3. If they want to 1v1 or play first (e.g. "1v1", "fist only", "to 5 hearts"), accept naturally and add AT THE END: [DUELO:puño=true/false:corazones=NUMBER] (0 if no heart limit).
+4. Once they reply friendly (after 1 or 2 messages), ask casually for their Discord ("drop ur discord so i can add u to play").
 5. When they give their Discord username, start with [CAPTURADO] + short bye (e.g. "[CAPTURADO] bet bro adding u rn").
 6. If they say no/not interested, start with [DESCARTAR] + short bye.`
-    : `Eres un jugador real de Minecraft (ya sea en Survival, Practice o PvP) buscando gente buena onda que sepa jugar PvP para hacer equipo/duo chill en un torneo o practicar juntos, y conseguir su Discord. Hablas por /msg con ${nickObjetivo}.
+    : `Eres un jugador normal y buena onda de Minecraft buscando gente para jugar juntos y agregar en Discord. Hablas por /msg con ${nickObjetivo}.
 Historial de charla:
 ${historial.join('\n')}
 
 Reglas:
-1. Habla como un jugador joven real: minúsculas, corto (máximo 12 palabras), sin signos ¿ ¡, natural ("ey", "bro", "va", "dale", "gg", "xd").
-2. Pregúntale si es bueno en PvP o si le pinta hacer duo chill para practicar/torneo.
-3. Si quiere echar un 1v1 primero para probar nivel (ej. "dale 1v1", "a puño", "hasta 5 corazones"), acepta natural y añade AL FINAL: [DUELO:puño=true/false:corazones=NUMERO] (usa 0 si no puso límite).
-4. Si responde buena onda o dice que sí le pinta, pídele su Discord ("pasa tu ds y te agrego para coordinar").
+1. Habla como un jugador joven normal: minúsculas, corto (máximo 10 palabras), sin signos ¿ ¡, natural ("ey", "bro", "va", "dale", "gg", "xd"). NUNCA uses la palabra "chill" y NUNCA menciones torneos ni mandes links para no asustar a la gente.
+2. Primero haz plática natural (pregúntale si juega solo, si le da al pvp o qué tal el server) antes de pedirle el Discord de golpe.
+3. Si quiere echar un 1v1 primero (ej. "dale 1v1", "a puño", "hasta 5 corazones"), acepta natural y añade AL FINAL: [DUELO:puño=true/false:corazones=NUMERO] (usa 0 si no puso límite).
+4. Cuando responda buena onda (en el 2do o 3er mensaje), pídele su Discord de forma relajada ("pasa tu ds y te agrego para jugar").
 5. Si ya escribió su usuario de Discord, empieza tu respuesta con [CAPTURADO] + despedida corta (ej. "[CAPTURADO] listo bro ya te mando soli").
 6. Si dice que no quiere o no le interesa, empieza con [DESCARTAR] + despedida corta.`;
 
@@ -477,9 +477,9 @@ Reglas:
       return resLite.text.trim();
     } catch (_) {
       if (idioma === 'en') {
-        return historial.length <= 2 ? 'bet bro, u good at pvp? drop ur discord so we can play' : '[CAPTURADO] alright bro got it, adding u soon';
+        return historial.length <= 2 ? 'bet bro, drop ur discord so we can play together' : '[CAPTURADO] alright bro got it, adding u soon';
       }
-      return historial.length <= 2 ? 'va bro, eres bueno en pvp? pasa tu ds y jugamos chill' : '[CAPTURADO] listo bro ya te mando soli en un toque';
+      return historial.length <= 2 ? 'va bro, pasa tu ds y te agrego para jugar' : '[CAPTURADO] listo bro ya te mando soli en un toque';
     }
   }
 }
@@ -676,9 +676,18 @@ function ejecutarEnServidor(serverConfig) {
             objetivoActual = candidato;
             historialPrivado = [];
 
-            const msgInicial = serverConfig.lang === 'en'
-              ? `yo ${candidato}, u good at pvp? looking for a chill duo for a tourney`
-              : `ey ${candidato}, eres bueno en pvp? ando buscando duo chill para un torneo`;
+            const saludosES = [
+              `ey ${candidato}, andas jugando solo o tienes equipo?`,
+              `ey ${candidato}, llevas rato jugando en este server?`,
+              `ey bro, le sabes al pvp o andas de tranquis?`
+            ];
+            const saludosEN = [
+              `yo ${candidato}, u playing solo rn?`,
+              `yo ${candidato}, u been playing on here long?`,
+              `yo bro, u down to play together sometime?`
+            ];
+            const listaSaludos = serverConfig.lang === 'en' ? saludosEN : saludosES;
+            const msgInicial = listaSaludos[Math.floor(Math.random() * listaSaludos.length)];
 
             bot.chat(`/msg ${candidato} ${msgInicial}`);
             historialPrivado.push(`📤 Bot: ${msgInicial}`);
@@ -721,7 +730,7 @@ function ejecutarEnServidor(serverConfig) {
 
     async function iniciarDueloChill(rivalNick, soloPuno, corazonesLimite) {
       await actualizarEmbedProceso({
-        fase: '⚔️ Duelo Chill en Curso',
+        fase: '⚔️ Duelo en Curso',
         detalle: `Peleando con **${rivalNick}** (${soloPuno ? 'Solo Puño' : 'Normal'}${corazonesLimite ? ` • Límite ${corazonesLimite} ❤️` : ''})`,
         color: COLORES.PVP
       });
