@@ -1,9 +1,9 @@
 require('dotenv').config();
 const fs = require('fs');
-const http = require('http');
 const mineflayer = require('mineflayer');
 const { pathfinder, Movements, goals } = require('mineflayer-pathfinder');
 const pvp = require('mineflayer-pvp').plugin;
+const { mineflayer: mineflayerViewer } = require('prismarine-viewer');
 const { GoogleGenAI } = require('@google/genai');
 const {
   COLORES,
@@ -71,69 +71,113 @@ function obtenerNPCsCercanos(bot) {
   return encontrados.sort((a, b) => a.distancia - b.distancia);
 }
 
-function leerEstadoCompletoBot(bot) {
+function analizarConcienciaBot(bot) {
   const hotbar = [];
-  for (let i = 0; i <= 8; i++) {
-    const desc = extraerNombreItem(bot.inventory.slots[36 + i]);
-    if (desc) hotbar.push(`[Slot ${i}] ${desc}`);
-  }
+  let slotSelector = -1;
+  let tieneEquipoJuego = false;
 
-  const mochila = [];
-  for (let i = 9; i <= 35; i++) {
-    const desc = extraerNombreItem(bot.inventory.slots[i]);
-    if (desc) mochila.push(`[Inv ${i}] ${desc}`);
+  for (let i = 0; i <= 8; i++) {
+    const item = bot.inventory.slots[36 + i];
+    const desc = extraerNombreItem(item);
+    if (desc) {
+      hotbar.push(`[Slot ${i}] ${desc}`);
+      const low = desc.toLowerCase();
+      const itemName = (item.name || '').toLowerCase();
+
+      if (
+        slotSelector === -1 &&
+        (itemName.includes('compass') ||
+          low.includes('menú') ||
+          low.includes('menu') ||
+          low.includes('modalidad') ||
+          low.includes('servidor') ||
+          low.includes('selector') ||
+          low.includes('juegos') ||
+          low.includes('games'))
+      ) {
+        slotSelector = i;
+      }
+
+      if (
+        itemName.includes('sword') ||
+        itemName.includes('pickaxe') ||
+        itemName.includes('axe') ||
+        itemName.includes('bow') ||
+        itemName.includes('bread') ||
+        itemName.includes('apple') ||
+        low.includes('espada') ||
+        low.includes('kit') ||
+        low.includes('proteccion')
+      ) {
+        tieneEquipoJuego = true;
+      }
+    }
   }
 
   let menuAbierto = 'Ninguno';
+  let hayMenu = false;
+  let casillasMenu = [];
+
   if (bot.currentWindow) {
+    hayMenu = true;
     const titulo = limpiarTextoMC(bot.currentWindow.title) || 'Menú';
     const opciones = [];
     const limiteSlots = Math.max(0, bot.currentWindow.slots.length - 36);
     for (let i = 0; i < limiteSlots; i++) {
       const desc = extraerNombreItem(bot.currentWindow.slots[i]);
-      if (desc) opciones.push(`[Casilla ${i}] ${desc}`);
+      if (desc) {
+        opciones.push(`[Casilla ${i}] ${desc}`);
+        casillasMenu.push({ slot: i, texto: desc });
+      }
     }
     menuAbierto = `Ventana "${titulo}": ${opciones.length > 0 ? opciones.join(', ') : 'Vacía'}`;
   }
 
   const npcs = obtenerNPCsCercanos(bot)
-    .slice(0, 12)
+    .slice(0, 10)
     .map((n, idx) => `[NPC ${idx}] ${n.nombre} (${n.distancia}m)`);
 
   const jugadores = Object.keys(bot.players).filter((n) => n !== bot.username && !n.startsWith('CIT-'));
 
+  let estadoSituacional = 'EN_MODALIDAD_JUGANDO';
+  if (hayMenu) {
+    estadoSituacional = 'MENU_ABIERTO_ESPERANDO_CLIC';
+  } else if (slotSelector !== -1 && !tieneEquipoJuego) {
+    estadoSituacional = 'EN_LOBBY_CON_BRUJULA';
+  } else if (npcs.length > 0 && !tieneEquipoJuego && jugadores.length <= 2) {
+    estadoSituacional = 'EN_LOBBY_CON_NPCS';
+  }
+
   return {
+    estadoSituacional,
+    slotSelector,
+    hayMenu,
+    casillasMenu,
     hotbar: hotbar.length > 0 ? hotbar.join(', ') : 'Vacía',
-    mochila: mochila.length > 0 ? mochila.join(', ') : 'Vacía',
     menuAbierto,
     npcs: npcs.length > 0 ? npcs.join(', ') : 'Ninguno',
     jugadoresCount: jugadores.length
   };
 }
-async function decidirNavegacionIA(serverHost, estado, historialPasos) {
-  const prompt = `Eres la mente de un jugador de Minecraft que acaba de entrar al servidor "${serverHost}".
-Tu objetivo es entender qué tienes frente a ti leyendo tu inventario, menús y NPCs, para entrar a una modalidad donde haya gente jugando (como Practice, PvP, Duels, FFA, SkyWars o Survival) y así poder chatear con ellos.
+async function pedirDecisionConscienteIA(serverHost, conciencia, historialPasos) {
+  if (conciencia.estadoSituacional === 'EN_MODALIDAD_JUGANDO') {
+    return 'LISTO';
+  }
 
-Lectura actual de tu entorno:
-- Jugadores conectados en esta sala: ${estado.jugadoresCount}
-- Barra rápida (Hotbar): ${estado.hotbar}
-- Inventario interno: ${estado.mochila}
-- Menú o cofre abierto en pantalla: ${estado.menuAbierto}
-- NPCs cercanos en el mapa: ${estado.npcs}
-- Pasos que ya diste antes: ${historialPasos.length > 0 ? historialPasos.join(' -> ') : 'Ninguno todavía'}
+  const prompt = `Eres el módulo de visión de un bot de Minecraft en "${serverHost}".
+Estado detectado por el sistema: ${conciencia.estadoSituacional}
+Hotbar actual: ${conciencia.hotbar}
+Menú abierto en pantalla: ${conciencia.menuAbierto}
+NPCs cercanos: ${conciencia.npcs}
+Pasos anteriores: ${historialPasos.length > 0 ? historialPasos.join(' -> ') : 'Ninguno'}
 
-Cómo razonar antes de responder:
-1. Si ya tienes un menú abierto en pantalla, NO vuelvas a abrir el ítem de la mano; lee las casillas del menú y elige la modalidad de juego (Practice, PvP, Survival, etc.) o el sub-lobby para entrar. Nunca repitas una casilla que ya clicaste antes.
-2. Si NO hay ningún menú abierto, pero en tu Hotbar ves un ítem para abrir el menú de juegos/modalidades (brújula, "Menú Principal", "Modalidades", "Servidores"), úsalo.
-3. Si no hay menú ni brújula útil, pero ves un NPC en el mapa cuyo nombre indique una modalidad de juego, acércate y tócalo.
-4. Si en tu Hotbar ya tienes espada, herramientas, comida, bloques o ítems de kit (ya entraste a jugar), responde LISTO.
+Indicaciones exactas que debes seguir según lo que ves:
+- Si el estado es MENU_ABIERTO_ESPERANDO_CLIC: observa las casillas del menú y elige la mejor modalidad con gente (Practice, PvP, SkyWars, Survival, BoxPvP, Skyblock) o el primer Lobby disponible. Responde CLICK_MENU:<numero> (nunca repitas una casilla ya usada).
+- Si el estado es EN_LOBBY_CON_BRUJULA: responde exactamente USAR_SLOT:${conciencia.slotSelector} para abrir el selector.
+- Si el estado es EN_LOBBY_CON_NPCS: observa los NPCs y elige el que lleve a jugar (Survival, PvP, Practice, Modalidades). Responde TOCAR_NPC:<numero>.
+- Si no hay ninguna opción válida para avanzar, responde LISTO.
 
-Responde ÚNICAMENTE con una de estas acciones exactas:
-- USAR_SLOT:<0-8>
-- CLICK_MENU:<numero>
-- TOCAR_NPC:<numero>
-- COMANDO:<comando>
-- LISTO`;
+Responde ÚNICAMENTE con una línea exacta (ej. CLICK_MENU:20 o USAR_SLOT:4 o TOCAR_NPC:0 o LISTO):`;
 
   try {
     const res = await ai.models.generateContent({
@@ -149,7 +193,7 @@ Responde ÚNICAMENTE con una de estas acciones exactas:
       });
       return resLite.text.trim().split('\n')[0].trim();
     } catch (_) {
-      return 'LISTO';
+      return conciencia.slotSelector !== -1 ? `USAR_SLOT:${conciencia.slotSelector}` : 'LISTO';
     }
   }
 }
@@ -158,7 +202,7 @@ async function irYTocarNPC(bot, npcObj) {
   try {
     const goal = new goals.GoalNear(npcObj.entity.position.x, npcObj.entity.position.y, npcObj.entity.position.z, 2);
     bot.pathfinder.setGoal(goal);
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 10; i++) {
       await delay(500);
       if (!bot.entity) return;
       if (bot.entity.position.distanceTo(npcObj.entity.position) <= 3.2) break;
@@ -306,6 +350,7 @@ function ejecutarEnServidor(serverConfig) {
       forzarSaltoServer = null;
       clearTimeout(timerConexion);
       if (timerRotacion) clearTimeout(timerRotacion);
+      try { if (bot.viewer) bot.viewer.close(); } catch (_) {}
       try { bot.end(); } catch (_) {}
       resolve();
     };
@@ -323,6 +368,15 @@ function ejecutarEnServidor(serverConfig) {
       if (terminado) return;
       entroAlMundo = true;
       clearTimeout(timerConexion);
+
+      // Iniciar vista 3D en vivo en el navegador usando el puerto de Railway
+      try {
+        const puertoWeb = parseInt(process.env.PORT || '8080', 10);
+        mineflayerViewer(bot, { port: puertoWeb, firstPerson: true });
+        console.log(`Vista 3D activa en el puerto ${puertoWeb}`);
+      } catch (err) {
+        console.error('No se pudo abrir vista 3D:', err.message);
+      }
 
       const minutos = parseInt(process.env.MINUTOS_POR_SERVER || '10', 10);
       timerRotacion = setTimeout(() => {
@@ -349,28 +403,39 @@ function ejecutarEnServidor(serverConfig) {
       enviarChatConRegistro(`/register ${process.env.MC_PASSWORD} ${process.env.MC_PASSWORD}`);
       await delay(1500);
       enviarChatConRegistro(`/login ${process.env.MC_PASSWORD}`);
-      await delay(3000);
+      await delay(2500);
 
       const historialNavegacion = [];
-      for (let paso = 1; paso <= 7; paso++) {
+      for (let paso = 1; paso <= 5; paso++) {
         if (!activo) return;
-        const estado = leerEstadoCompletoBot(bot);
-        const lecturaResumen = `Hotbar: ${estado.hotbar}\nMenú: ${estado.menuAbierto}\nNPCs: ${estado.npcs}`;
+        const conciencia = analizarConcienciaBot(bot);
+        const lecturaResumen = `Estado: ${conciencia.estadoSituacional}\nHotbar: ${conciencia.hotbar}\nMenú: ${conciencia.menuAbierto}\nNPCs: ${conciencia.npcs}`;
+
+        if (conciencia.estadoSituacional === 'EN_MODALIDAD_JUGANDO') {
+          await actualizarEmbedProceso({
+            fase: '✅ Dentro de la Modalidad',
+            detalle: 'El bot detectó equipo/sala activa y empieza a buscar jugadores.',
+            lecturaEntorno: lecturaResumen,
+            jugadoresSala: conciencia.jugadoresCount,
+            color: COLORES.EXITO
+          });
+          break;
+        }
 
         await actualizarEmbedProceso({
-          fase: `🧠 IA Leyendo Entorno (Paso ${paso}/7)`,
-          detalle: 'Analizando opciones disponibles para entrar a jugar...',
+          fase: `🧠 Conciencia Activa (Paso ${paso}/5)`,
+          detalle: `Situación: **${conciencia.estadoSituacional}**. Consultando acción...`,
           lecturaEntorno: lecturaResumen,
-          jugadoresSala: estado.jugadoresCount,
+          jugadoresSala: conciencia.jugadoresCount,
           color: COLORES.INFO
         });
 
-        const decision = await decidirNavegacionIA(serverConfig.host, estado, historialNavegacion);
+        const decision = await pedirDecisionConscienteIA(serverConfig.host, conciencia, historialNavegacion);
         historialNavegacion.push(decision);
 
         await actualizarEmbedProceso({
-          fase: `⚡ Ejecutando Decisión IA (${paso}/7)`,
-          detalle: `Acción elegida: \`${decision}\``,
+          fase: `⚡ Ejecutando Orden (${paso}/5)`,
+          detalle: `Acción: \`${decision}\``,
           lecturaEntorno: lecturaResumen,
           color: COLORES.EXITO
         });
@@ -383,26 +448,26 @@ function ejecutarEnServidor(serverConfig) {
             bot.setQuickBarSlot(slot);
             await delay(400);
             bot.activateItem();
-            await delay(2500);
+            await delay(2200);
           }
         } else if (decision.startsWith('CLICK_MENU:')) {
           const casilla = parseInt(decision.split(':')[1], 10);
           if (!isNaN(casilla) && bot.currentWindow) {
             try { await bot.clickWindow(casilla, 0, 0); } catch (_) {}
-            await delay(3500);
+            await delay(3000);
           }
         } else if (decision.startsWith('TOCAR_NPC:')) {
           const idx = parseInt(decision.split(':')[1], 10);
           const npcs = obtenerNPCsCercanos(bot);
           if (!isNaN(idx) && npcs[idx]) {
             await irYTocarNPC(bot, npcs[idx]);
-            await delay(3000);
+            await delay(2500);
           }
         } else if (decision.startsWith('COMANDO:')) {
           const cmd = decision.replace('COMANDO:', '').trim();
           if (cmd.startsWith('/')) {
             enviarChatConRegistro(cmd);
-            await delay(3000);
+            await delay(2500);
           }
         }
       }
@@ -413,6 +478,7 @@ function ejecutarEnServidor(serverConfig) {
 
     async function bucleBusqueda() {
       let premiumsEnSala = 0;
+      let rondasSinGente = 0;
 
       while (activo) {
         if (!objetivoActual && !modoCombate.activo) {
@@ -420,22 +486,28 @@ function ejecutarEnServidor(serverConfig) {
             (n) => n !== bot.username && !contactadosGlobal.has(n) && !n.startsWith('CIT-')
           );
 
-          const estadoAhora = leerEstadoCompletoBot(bot);
+          const concienciaAhora = analizarConcienciaBot(bot);
           await actualizarEmbedProceso({
             fase: '🔎 Escaneando Jugadores en Sala',
             detalle: `Revisando **${candidatos.length}** jugadores nuevos en busca de cuentas Premium...`,
-            lecturaEntorno: `Hotbar: ${estadoAhora.hotbar}`,
+            lecturaEntorno: `Estado: ${concienciaAhora.estadoSituacional}\nHotbar: ${concienciaAhora.hotbar}`,
             jugadoresSala: candidatos.length,
             premiumsVistos: premiumsEnSala,
             color: COLORES.INFO
           });
 
           if (candidatos.length === 0) {
-            registrarEventoServidor(`Sala vacía en ${serverConfig.host}, rotando...`);
-            await delay(3000);
-            finalizarSesion();
-            return;
+            rondasSinGente++;
+            if (rondasSinGente >= 2) {
+              registrarEventoServidor(`Sala vacía en ${serverConfig.host}, rotando...`);
+              finalizarSesion();
+              return;
+            }
+            await delay(10000);
+            continue;
           }
+
+          rondasSinGente = 0;
 
           for (const candidato of candidatos) {
             if (!activo) break;
@@ -443,7 +515,7 @@ function ejecutarEnServidor(serverConfig) {
 
             const premium = await esCuentaPremium(candidato);
             if (!premium) {
-              await delay(300);
+              await delay(250);
               continue;
             }
 
@@ -494,7 +566,7 @@ function ejecutarEnServidor(serverConfig) {
 
           if (!objetivoActual) {
             registrarEventoServidor(`Sin nuevos Premium en ${serverConfig.host}, rotando...`);
-            await delay(3000);
+            await delay(4000);
             finalizarSesion();
             return;
           }
@@ -565,10 +637,11 @@ function ejecutarEnServidor(serverConfig) {
       const miNick = bot.username || process.env.MC_USERNAME || 'zNoxus_';
 
       if (limpio.includes(miNick) && (limpio.includes(':') || limpio.includes('>') || limpio.includes('»'))) {
-        const sinMiNick = limpio.replace(miNick, `[Yo • ${miNick}]`);
-        agregarLineaChatGlobal(sinMiNick);
+        return;
+      } else if (limpio.includes(':') || limpio.includes('»') || limpio.includes('>')) {
+        agregarLineaChatGlobal(`💬 ${limpio}`);
       } else {
-        agregarLineaChatGlobal(limpio);
+        agregarLineaChatGlobal(`⚙️ [Sistema] ${limpio}`);
       }
 
       if (!objetivoActual || !activo) return;
@@ -655,14 +728,6 @@ function ejecutarEnServidor(serverConfig) {
     });
   });
 }
-
-const PORT = process.env.PORT || 3000;
-http.createServer((req, res) => {
-  res.writeHead(200, { 'Content-Type': 'text/plain' });
-  res.end('Bot de Minecraft activo y corriendo');
-}).listen(PORT, () => {
-  console.log(`Servidor de estado escuchando en puerto ${PORT}`);
-});
 
 process.on('uncaughtException', (err) => {
   console.error('Error no capturado:', err.message);
