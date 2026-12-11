@@ -10,6 +10,15 @@ const { Client, GatewayIntentBits, EmbedBuilder } = require('discord.js');
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 const delay = (ms) => new Promise((res) => setTimeout(res, ms));
 
+const COLORES = {
+  INFO: 0x3498db,
+  EXITO: 0x2ecc71,
+  CHAT: 0x1abc9c,
+  PVP: 0x9b59b6,
+  ALERTA: 0xf1c40f,
+  ERROR: 0xe74c3c
+};
+
 const cachePremium = new Map();
 const contactadosGlobal = new Set();
 
@@ -29,7 +38,7 @@ const estadoProceso = {
   lecturaEntorno: 'Sin datos aún',
   jugadoresSala: 0,
   premiumsVistos: 0,
-  color: 0x3498db
+  color: COLORES.INFO
 };
 
 const estadoChatVivo = {
@@ -96,7 +105,7 @@ async function actualizarEmbedChat(cambios = {}) {
 
     const embed = new EmbedBuilder()
       .setTitle('💬 Chat Privado y Actividad en Vivo')
-      .setColor(0x1abc9c)
+      .setColor(COLORES.CHAT)
       .addFields(
         { name: '💎 Hablando con', value: `\`${estadoChatVivo.jugadorObjetivo}\``, inline: true },
         { name: '🌐 Servidor', value: `\`${estadoChatVivo.servidor}\``, inline: true },
@@ -137,7 +146,7 @@ async function notificarCapturado(servidor, nickMC, mensajeDiscord) {
         embeds: [
           {
             title: '🎯 ¡Nuevo Jugador Premium Capturado!',
-            color: 0xf1c40f,
+            color: COLORES.ALERTA,
             fields: [
               { name: '🌐 Servidor', value: `\`${servidor}\``, inline: true },
               { name: '💎 Nick Minecraft', value: `\`${nickMC}\``, inline: true },
@@ -271,7 +280,7 @@ function leerEstadoCompletoBot(bot) {
   };
 }
 
-// --- CEREBRO IA COMPRENSIVO (SIN BUCLES NI ÓRDENES RÍGIDAS) ---
+// --- CEREBRO IA COMPRENSIVO ---
 async function decidirNavegacionIA(serverHost, estado, historialPasos) {
   const prompt = `Eres la mente de un jugador de Minecraft que acaba de entrar al servidor "${serverHost}".
 Tu objetivo es entender qué tienes frente a ti leyendo tu inventario, menús y NPCs, para entrar a una modalidad donde haya gente jugando (como Practice, PvP, Duels, FFA, SkyWars o Survival) y así poder chatear con ellos.
@@ -348,10 +357,9 @@ function iniciarDiscordBot() {
       ]
     });
 
-    dcClient.once('ready', async () => {
+    dcClient.once('clientReady', async () => {
       try {
         canalLogsDC = await dcClient.channels.fetch(process.env.DISCORD_CHANNEL_ID);
-        // Crear los 2 únicos embeds que se irán editando todo el tiempo
         await actualizarEmbedProceso({
           servidor: 'Ninguno aún',
           fase: '🟢 Agente en Línea',
@@ -385,7 +393,6 @@ function iniciarDiscordBot() {
         registrarEventoServidor('Salto manual de servidor');
         forzarSaltoServer();
       }
-      // Borrar el mensaje del usuario para mantener el canal limpio solo con los 2 embeds
       try { await msg.delete(); } catch (_) {}
     });
 
@@ -779,7 +786,6 @@ function ejecutarEnServidor(serverConfig) {
 
       if (!esDeObjetivo) return;
 
-      // Actualizar Embed de Chat inmediatamente cuando el jugador responde
       historialPrivado.push(`📥 ${objetivoActual}: ${limpio}`);
       await actualizarEmbedChat({ lineasChat: [...historialPrivado] });
 
