@@ -1,5 +1,6 @@
 require('dotenv').config();
 const fs = require('fs');
+const zlib = require('zlib');
 const mineflayer = require('mineflayer');
 const { pathfinder, Movements, goals } = require('mineflayer-pathfinder');
 const pvp = require('mineflayer-pvp').plugin;
@@ -33,6 +34,66 @@ const RANGOS_STAFF = ['owner', 'admin', 'mod', 'moderador', 'staff', 'helper', '
 function esStaffPorTexto(texto) {
   const low = (texto || '').toLowerCase();
   return RANGOS_STAFF.some((r) => low.includes(r));
+}
+
+// --- CONVERSOR NATIVO DE MAPA CAPTCHA A IMAGEN PNG REAL PARA GEMINI VISION ---
+const tablaCRC = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[n] = c;
+  }
+  return t;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = tablaCRC[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function crearChunkPNG(tipo, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const typeBuf = Buffer.from(tipo, 'ascii');
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([len, typeBuf, data, crcBuf]);
+}
+
+function convertirMapaAPngBase64(columnas, filas, dataBytes) {
+  try {
+    const w = columnas || 128;
+    const h = filas || 128;
+    const raw = Buffer.alloc(h * (1 + w * 3));
+    for (let y = 0; y < h; y++) {
+      raw[y * (1 + w * 3)] = 0;
+      for (let x = 0; x < w; x++) {
+        const val = dataBytes[y * w + x] || 0;
+        // Alto contraste: fondo blanco, trazos del captcha en negro/oscuro
+        const color = val > 4 ? 15 : 250;
+        const idx = y * (1 + w * 3) + 1 + x * 3;
+        raw[idx] = color;
+        raw[idx + 1] = color;
+        raw[idx + 2] = color;
+      }
+    }
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0);
+    ihdr.writeUInt32BE(h, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 2; // RGB
+    const png = Buffer.concat([
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      crearChunkPNG('IHDR', ihdr),
+      crearChunkPNG('IDAT', zlib.deflateSync(raw)),
+      crearChunkPNG('IEND', Buffer.alloc(0))
+    ]);
+    return png.toString('base64');
+  } catch (_) {
+    return null;
+  }
 }
 
 function extraerNombreItem(item) {
@@ -87,8 +148,7 @@ function cargarServidores() {
       };
     });
 }
-// --- CAPTURA DE PANTALLA COMPLETA PARA LA IA ---
-async function capturarPantallaCompleta(bot, trackerActividad, ultimosChatsPublicos, historialPrivado, objetivoActual, pasosRecientes) {
+async function capturarVistaCompleta(bot, estadoPantalla, trackerActividad, ultimosChatsPublicos, historialPrivado, objetivoActual, pasosRecientes) {
   const hotbar = [];
   for (let i = 0; i <= 8; i++) {
     const desc = extraerNombreItem(bot.inventory.slots[36 + i]);
@@ -109,42 +169,44 @@ async function capturarPantallaCompleta(bot, trackerActividad, ultimosChatsPubli
     menuAbierto = `Ventana "${titulo}": ${opciones.length > 0 ? opciones.join(', ') : 'Vacía'}`;
   }
 
+  let scoreboardTexto = 'Ninguno';
+  try {
+    if (bot.scoreboard && bot.scoreboard.sidebar) {
+      const items = Object.values(bot.scoreboard.sidebar.itemsMap || {})
+        .sort((a, b) => b.value - a.value)
+        .map((it) => limpiarTextoMC(it.displayName || it.name))
+        .filter(Boolean);
+      if (items.length > 0) scoreboardTexto = items.slice(0, 8).join(' | ');
+    }
+  } catch (_) {}
+
   const posBot = bot.entity ? bot.entity.position : null;
   const jugadoresAnalizados = [];
 
   for (const nick of Object.keys(bot.players)) {
     if (nick === bot.username || nick.startsWith('CIT-')) continue;
-
     const infoTab = bot.players[nick];
     const displayTab = limpiarTextoMC(infoTab?.displayName || nick);
     if (esStaffPorTexto(displayTab)) continue;
 
     const reg = trackerActividad.get(nick) || { seMovio: false, hablo: false, ultimaPos: null };
     const entidad = infoTab?.entity;
-    let distStr = 'Fuera de rango visual';
+    let distStr = 'En Tab';
     let esNPCStatic = false;
 
     if (entidad && posBot) {
       const dist = posBot.distanceTo(entidad.position);
       distStr = `${Math.round(dist)}m`;
-      if (dist <= 1.2 && !reg.seMovio && !reg.hablo) {
-        esNPCStatic = true;
-      }
+      if (dist <= 1.2 && !reg.seMovio && !reg.hablo) esNPCStatic = true;
     }
-
     if (esNPCStatic) continue;
 
-    const estadoActividad = reg.hablo
-      ? 'ACTIVO (escribió en chat)'
-      : reg.seMovio
-      ? 'ACTIVO (se mueve)'
-      : 'QUIETO/POSIBLE AFK';
-
+    const estadoActividad = reg.hablo ? 'ACTIVO (habló)' : reg.seMovio ? 'ACTIVO (se mueve)' : 'QUIETO/AFK';
     const premium = await esCuentaPremium(nick);
     const yaHablado = contactadosGlobal.has(nick) ? 'SÍ' : 'NO';
 
     jugadoresAnalizados.push(
-      `- ${nick} | Cuenta: ${premium ? 'PREMIUM' : 'No-Premium'} | Estado: ${estadoActividad} | Dist: ${distStr} | Ya contactado: ${yaHablado}`
+      `- ${nick} | ${premium ? 'PREMIUM' : 'No-Prem'} | ${estadoActividad} | ${distStr} | Contactado: ${yaHablado}`
     );
   }
 
@@ -153,69 +215,97 @@ async function capturarPantallaCompleta(bot, trackerActividad, ultimosChatsPubli
     vida: Math.round(bot.health || 20),
     hotbarStr,
     menuAbierto,
+    scoreboardTexto,
+    tituloPantalla: estadoPantalla.titulo || 'Ninguno',
+    imagenCaptchaBase64: estadoPantalla.imagenCaptchaBase64,
     jugadoresLista: jugadoresAnalizados.slice(0, 18).join('\n') || 'Ningún jugador activo detectado',
     totalValidos: jugadoresAnalizados.length,
-    chatPublico: ultimosChatsPublicos.slice(-8).join('\n') || 'Sin mensajes recientes',
+    chatPublico: ultimosChatsPublicos.slice(-10).join('\n') || 'Sin mensajes recientes',
     objetivoActual: objetivoActual || 'Ninguno',
     historialPrivado: historialPrivado.slice(-8).join('\n') || 'Sin conversación activa',
     pasosRecientes: pasosRecientes.slice(-6).join(' -> ') || 'Recién conectado'
   };
 }
 
-// --- CEREBRO AUTÓNOMO: VE TODA LA PANTALLA Y DECIDE CADA ACCIÓN ---
-async function cerebroAutonomoIA(serverConfig, pantalla) {
-  const prompt = `Eres el cerebro autónomo de un jugador real de Minecraft (${process.env.MC_USERNAME || 'zNoxus_'}) conectado a "${serverConfig.host}" (idioma: ${serverConfig.lang.toUpperCase()}).
-Controlas cada movimiento, menú y mensaje del personaje. Tu meta es navegar hasta una modalidad con gente jugando, acercarte a jugadores PREMIUM ACTIVOS (que no estén AFK ni sean NPCs), conversar de forma natural para caerles bien y conseguir su usuario de Discord.
+// --- PROMPT MAESTRO ÚNICO + VISIÓN MULTIMODAL ---
+async function ejecutarCerebroMaestro(serverConfig, vista) {
+  const PROMPT_MAESTRO = `Eres una persona real jugando Minecraft con la cuenta "${process.env.MC_USERNAME || 'zNoxus_'}" en "${serverConfig.host}" (idioma: ${serverConfig.lang.toUpperCase()}).
+Ves todo lo que ocurre en tu pantalla en tiempo real (HUD, títulos centrales, menús, captchas en imagen, chat y jugadores alrededor) y decides cada movimiento paso a paso.
 
-=== LO QUE VES EN PANTALLA AHORA MISMO ===
-- Coordenadas y Vida: ${pantalla.pos} | ${pantalla.vida}/20 ❤️
-- Hotbar (Barra rápida): ${pantalla.hotbarStr}
-- Menú o Cofre abierto en pantalla: ${pantalla.menuAbierto}
-- Jugadores detectados (ya filtrados sin Staff ni NPCs a 0m):
-${pantalla.jugadoresLista}
-- Últimos mensajes del chat global:
-${pantalla.chatPublico}
-- Jugador con el que hablas en privado ahora: ${pantalla.objetivoActual}
-- Historial de chat privado actual:
-${pantalla.historialPrivado}
-- Tus últimas acciones: ${pantalla.pasosRecientes}
+Tu personalidad y misión:
+- Eres un jugador joven normal, relajado y sociable que entra a jugar (Survival, Practice, PvP, SkyWars, BoxPvP) para hacer amigos con cuenta PREMIUM y pedirles su Discord para jugar juntos.
+- Hablas en minúsculas, corto (máximo 10 palabras), natural ("ey", "bro", "va", "gg", "yo", "bet"). Nunca suenes robótico, nunca menciones torneos ni la palabra "chill".
 
-=== INSTRUCCIONES DE DECISION ===
-1. NAVEGACIÓN: Si tienes un menú abierto en pantalla, elige la casilla de una modalidad con gente (Survival, Practice, PvP, SkyWars, BoxPvP) con CLICK_MENU. Si estás en un lobby con brújula/selector en la hotbar y sin menú abierto, ábrelo con USAR_SLOT. Nunca repitas una acción que acaba de fallar.
-2. CONVERSACIÓN ACTIVA: Si ya tienes un "objetivoActual" y te acaba de responder en el historial privado, respóndele de forma natural, corta (máx 10 palabras), en minúsculas, sin sonar a bot ni mencionar torneos ni "chill". Si te pide 1v1, acepta con DUELO. Cuando haya confianza, pídele su Discord. Si ya te dio su usuario de Discord, responde con capturado: true. Si dice que no o te ignora tras varios mensajes, pon descartar: true.
-3. BUSCAR NUEVO JUGADOR: Si no hablas con nadie ahora, busca en la lista un jugador PREMIUM que esté ACTIVO (se mueve o habla) y diga "Ya contactado: NO". Si está lejos (>12m), puedes caminar hacia él con CAMINAR_A para que te vea cerca antes o al mismo tiempo de mandarle un MSG_PRIVADO original y natural.
-4. AMBIENTE / CHAT GLOBAL: Si hay gente hablando en el chat global o no ves premiums cerca aún, puedes mandar un comentario corto en CHAT_GLOBAL para interactuar como un jugador real.
-5. ROTACIÓN: Si no hay ningún jugador activo/premium disponible después de revisar, cambia de servidor con CAMBIAR_SERVER.
+=== VISTA ACTUAL DE TU PANTALLA ===
+- Posición y Vida: ${vista.pos} | ${vista.vida}/20 ❤️
+- Texto grande en pantalla (Title/Subtitle): ${vista.tituloPantalla}
+- Barra lateral (Scoreboard): ${vista.scoreboardTexto}
+- Hotbar (Mano): ${vista.hotbarStr}
+- Menú o Cofre abierto: ${vista.menuAbierto}
+- Imagen de Mapa Captcha adjunta: ${vista.imagenCaptchaBase64 ? 'SÍ (LEE EL CÓDIGO DE LA IMAGEN Y ESCRÍBELO CON CHAT_GLOBAL)' : 'No'}
+- Jugadores visibles (sin Staff ni NPCs estáticos):
+${vista.jugadoresLista}
+- Chat Global reciente:
+${vista.chatPublico}
+- Conversación privada activa con: ${vista.objetivoActual}
+- Mensajes privados recientes:
+${vista.historialPrivado}
+- Últimas acciones que hiciste: ${vista.pasosRecientes}
 
-Responde ÚNICAMENTE con un objeto JSON válido (sin markdown, sin \`\`\`, sin texto extra) con una de estas estructuras:
-{"accion":"USAR_SLOT","slot":0,"razon":"motivo corto"}
-{"accion":"CLICK_MENU","slot":20,"razon":"motivo corto"}
-{"accion":"CAMINAR_A","jugador":"Nick","razon":"motivo corto"}
-{"accion":"CHAT_GLOBAL","mensaje":"texto corto","razon":"motivo corto"}
-{"accion":"MSG_PRIVADO","jugador":"Nick","mensaje":"texto corto","capturado":false,"descartar":false,"razon":"motivo corto"}
-{"accion":"DUELO","jugador":"Nick","solo_puno":false,"corazones":0,"razon":"motivo corto"}
-{"accion":"CAMBIAR_SERVER","razon":"motivo corto"}
-{"accion":"ESPERAR","razon":"motivo corto"}`;
+Decide tu siguiente acción exacta para avanzar hacia tu objetivo:
+1. Si hay una IMAGEN DE CAPTCHA adjunta o un título/chat pidiendo escribir un código numérico o palabra de verificación, usa CHAT_GLOBAL con ese código exacto.
+2. Si el servidor pide autenticarse y aún no has entrado al lobby principal, puedes usar CHAT_GLOBAL con "/login ${process.env.MC_PASSWORD}".
+3. Si tienes un menú/cofre abierto, haz CLICK_MENU en la casilla de una modalidad popular (Survival, Practice, PvP, SkyWars, BoxPvP) o en el ítem de verificación que pida el menú.
+4. Si estás en un lobby con brújula/selector en la hotbar (MODALIDADES, SERVIDORES, JUEGOS) y sin menú abierto, ábrelo con USAR_SLOT.
+5. Si ya estás con jugadores activos y hablas con alguien en privado, respóndele natural con MSG_PRIVADO (si ya te dio su Discord pon "capturado": true; si rechaza pon "descartar": true; si pide 1v1 usa DUELO).
+6. Si no hablas con nadie, elige un jugador PREMIUM ACTIVO (que no sea AFK) y acércate con CAMINAR_A o escríbele un mensaje original con MSG_PRIVADO.
+7. Si tras varios intentos el servidor te tiene en un limbo bloqueado sin jugadores ni menús funcionales, usa CAMBIAR_SERVER.
 
-  try {
-    const res = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: prompt
+Responde ÚNICAMENTE con un JSON válido:
+{"accion":"USAR_SLOT","slot":0,"razon":"motivo"}
+{"accion":"CLICK_MENU","slot":20,"razon":"motivo"}
+{"accion":"CAMINAR_A","jugador":"Nick","razon":"motivo"}
+{"accion":"CHAT_GLOBAL","mensaje":"texto o comando","razon":"motivo"}
+{"accion":"MSG_PRIVADO","jugador":"Nick","mensaje":"texto","capturado":false,"descartar":false,"razon":"motivo"}
+{"accion":"DUELO","jugador":"Nick","solo_puno":false,"corazones":0,"razon":"motivo"}
+{"accion":"CAMBIAR_SERVER","razon":"motivo"}
+{"accion":"ESPERAR","razon":"motivo"}`;
+
+  const contenidoMultipart = [{ text: PROMPT_MAESTRO }];
+  if (vista.imagenCaptchaBase64) {
+    contenidoMultipart.push({
+      inlineData: {
+        mimeType: 'image/png',
+        data: vista.imagenCaptchaBase64
+      }
     });
-    const raw = res.text.trim().replace(/^```json/i, '').replace(/^```/i, '').replace(/```$/i, '').trim();
-    return JSON.parse(raw);
-  } catch (_) {
+  }
+
+  let errorUltimo = '';
+  for (const modelo of ['gemini-2.5-flash', 'gemini-2.5-flash-lite']) {
     try {
-      const resLite = await ai.models.generateContent({
-        model: 'gemini-2.5-flash-lite',
-        contents: prompt
+      const res = await ai.models.generateContent({
+        model: modelo,
+        contents: contenidoMultipart,
+        config: { responseMimeType: 'application/json' }
       });
-      const raw = resLite.text.trim().replace(/^```json/i, '').replace(/^```/i, '').replace(/```$/i, '').trim();
+      const raw = res.text.trim().replace(/^```json/i, '').replace(/^```/i, '').replace(/```$/i, '').trim();
       return JSON.parse(raw);
-    } catch (_) {
-      return { accion: 'ESPERAR', razon: 'Analizando entorno...' };
+    } catch (err) {
+      errorUltimo = err.message || 'Error API';
     }
   }
+
+  const matchSlot = vista.hotbarStr.match(/\[Slot (\d)\][^\[]*(MODALIDADES|JUEGOS|SERVIDORES|SELECTOR|MENÚ|MENU)/i);
+  if (matchSlot && vista.menuAbierto === 'Ninguno') {
+    return {
+      accion: 'USAR_SLOT',
+      slot: parseInt(matchSlot[1], 10),
+      razon: `Respaldo abriendo selector (${errorUltimo.slice(0, 35)})`
+    };
+  }
+
+  return { accion: 'ESPERAR', razon: `Esperando API: ${errorUltimo.slice(0, 55)}` };
 }
 function ejecutarEnServidor(serverConfig) {
   return new Promise(async (resolve) => {
@@ -226,7 +316,7 @@ function ejecutarEnServidor(serverConfig) {
 
     await actualizarEmbedProceso({
       servidor: serverConfig.host,
-      fase: '🌐 Conectando...',
+      fase: '🌐 Conectando en Modo Sigilo...',
       detalle: `Entrando en \`${serverConfig.version}\` (${serverConfig.lang.toUpperCase()})`,
       lecturaEntorno: 'Esperando carga del mundo...',
       jugadoresSala: 0,
@@ -259,7 +349,31 @@ function ejecutarEnServidor(serverConfig) {
     let modoCombate = { activo: false, rival: null, corazonesLimite: 0, soloPuno: false };
     let timerRotacion = null;
 
-    // Rastreador continuo de movimiento y actividad para detectar AFKs y NPCs
+    const estadoPantalla = {
+      titulo: '',
+      imagenCaptchaBase64: null
+    };
+
+    // Capturar títulos centrales (donde muchos servers muestran /login o captchas)
+    bot.on('title', (text) => {
+      const limpio = limpiarTextoMC(text);
+      if (limpio) {
+        estadoPantalla.titulo = limpio;
+        agregarLineaChatGlobal(`📺 [Pantalla] ${limpio}`);
+      }
+    });
+
+    // Capturar mapas de Captcha en tiempo real y convertirlos a imagen PNG
+    bot._client.on('map', (packet) => {
+      if (packet && packet.data && packet.data.length > 0) {
+        const b64 = convertirMapaAPngBase64(packet.columns || 128, packet.rows || 128, packet.data);
+        if (b64) {
+          estadoPantalla.imagenCaptchaBase64 = b64;
+          registrarEventoServidor('🖼️ Mapa Captcha capturado para Visión IA');
+        }
+      }
+    });
+
     const trackerActividad = new Map();
     const intervaloTracker = setInterval(() => {
       if (!activo || !bot.players) return;
@@ -268,11 +382,8 @@ function ejecutarEnServidor(serverConfig) {
         const ent = bot.players[nick]?.entity;
         if (!ent) continue;
         const reg = trackerActividad.get(nick) || { seMovio: false, hablo: false, ultimaPos: null };
-        if (reg.ultimaPos) {
-          const desplazamiento = reg.ultimaPos.distanceTo(ent.position);
-          if (desplazamiento > 0.35) {
-            reg.seMovio = true;
-          }
+        if (reg.ultimaPos && reg.ultimaPos.distanceTo(ent.position) > 0.35) {
+          reg.seMovio = true;
         }
         reg.ultimaPos = ent.position.clone();
         trackerActividad.set(nick, reg);
@@ -324,31 +435,22 @@ function ejecutarEnServidor(serverConfig) {
 
       bot.pathfinder.setMovements(new Movements(bot));
 
+      // Modo sigilo: quedarse quieto 2.5s para no disparar Anti-Bot antes de loguear
       await actualizarEmbedProceso({
-        fase: '🔐 Autenticando en Lobby',
-        detalle: 'Ejecutando movimiento inicial y `/register` / `/login`...',
+        fase: '🔐 Autenticando en Sigilo',
+        detalle: 'Esperando carga de paquetes y enviando login...',
         color: COLORES.INFO
       });
 
-      await delay(1000);
-      bot.setControlState('forward', true);
-      bot.setControlState('jump', true);
-      await delay(800);
-      bot.setControlState('forward', false);
-      bot.setControlState('jump', false);
-
-      await delay(1200);
-      enviarChatConRegistro(`/register ${process.env.MC_PASSWORD} ${process.env.MC_PASSWORD}`);
-      await delay(1200);
+      await delay(2500);
       enviarChatConRegistro(`/login ${process.env.MC_PASSWORD}`);
       await delay(2500);
 
       bucleAutonomoPrincipal();
     });
 
-    // --- BUCLE AUTÓNOMO DONDE LA IA VE TODO Y GUÍA PASO A PASO ---
     async function bucleAutonomoPrincipal() {
-      let ciclosSinAccion = 0;
+      let ciclosSinAvance = 0;
 
       while (activo) {
         try {
@@ -357,15 +459,15 @@ function ejecutarEnServidor(serverConfig) {
             continue;
           }
 
-          // Si el jugador objetivo no responde en 45 segundos, liberarlo automáticamente
           if (objetivoActual && Date.now() - tiempoUltimoMsgObjetivo > 45000) {
             historialPrivado.push(`💤 ${objetivoActual} no respondió en 45s. Buscando otro...`);
             await actualizarEmbedChat({ lineasChat: [...historialPrivado] });
             objetivoActual = null;
           }
 
-          const pantalla = await capturarPantallaCompleta(
+          const vista = await capturarVistaCompleta(
             bot,
+            estadoPantalla,
             trackerActividad,
             ultimosChatsPublicos,
             historialPrivado,
@@ -373,16 +475,16 @@ function ejecutarEnServidor(serverConfig) {
             pasosRecientes
           );
 
-          const orden = await cerebroAutonomoIA(serverConfig, pantalla);
+          const orden = await ejecutarCerebroMaestro(serverConfig, vista);
           const resumenPaso = `${orden.accion}${orden.jugador ? ':' + orden.jugador : orden.slot !== undefined ? ':' + orden.slot : ''}`;
           pasosRecientes.push(resumenPaso);
           if (pasosRecientes.length > 10) pasosRecientes.shift();
 
           await actualizarEmbedProceso({
             fase: `🤖 IA: ${orden.accion}`,
-            detalle: `**Razonamiento:** ${orden.razon || 'Ejecutando paso'}`,
-            lecturaEntorno: `Pos: ${pantalla.pos} | Menú: ${pantalla.menuAbierto}\nHotbar: ${pantalla.hotbarStr}\nActivos:\n${pantalla.jugadoresLista.slice(0, 400)}`,
-            jugadoresSala: pantalla.totalValidos,
+            detalle: `**Razonamiento:** ${orden.razon || 'Ejecutando acción'}`,
+            lecturaEntorno: `Pos: ${vista.pos} | Title: ${vista.tituloPantalla}\nMenú: ${vista.menuAbierto}\nHotbar: ${vista.hotbarStr}\nActivos:\n${vista.jugadoresLista.slice(0, 350)}`,
+            jugadoresSala: vista.totalValidos,
             color: COLORES.EXITO
           });
 
@@ -390,10 +492,10 @@ function ejecutarEnServidor(serverConfig) {
             bot.setQuickBarSlot(orden.slot);
             await delay(300);
             bot.activateItem();
-            ciclosSinAccion = 0;
+            ciclosSinAvance = 0;
           } else if (orden.accion === 'CLICK_MENU' && typeof orden.slot === 'number' && bot.currentWindow) {
             try { await bot.clickWindow(orden.slot, 0, 0); } catch (_) {}
-            ciclosSinAccion = 0;
+            ciclosSinAvance = 0;
           } else if (orden.accion === 'CAMINAR_A' && orden.jugador) {
             const ent = bot.players[orden.jugador]?.entity;
             if (ent) {
@@ -401,10 +503,11 @@ function ejecutarEnServidor(serverConfig) {
               bot.pathfinder.setGoal(goal);
               await bot.lookAt(ent.position.offset(0, 1.6, 0));
             }
-            ciclosSinAccion = 0;
+            ciclosSinAvance = 0;
           } else if (orden.accion === 'CHAT_GLOBAL' && orden.mensaje) {
             enviarChatConRegistro(orden.mensaje);
-            ciclosSinAccion = 0;
+            estadoPantalla.imagenCaptchaBase64 = null;
+            ciclosSinAvance = 0;
           } else if (orden.accion === 'MSG_PRIVADO' && orden.jugador && orden.mensaje) {
             const miNick = bot.username || process.env.MC_USERNAME || 'zNoxus_';
             if (objetivoActual !== orden.jugador) {
@@ -431,19 +534,18 @@ function ejecutarEnServidor(serverConfig) {
               jugadorObjetivo: `💎 ${orden.jugador}`,
               lineasChat: [...historialPrivado]
             });
-            ciclosSinAccion = 0;
+            ciclosSinAvance = 0;
           } else if (orden.accion === 'DUELO' && orden.jugador) {
             iniciarDueloChill(orden.jugador, Boolean(orden.solo_puno), Number(orden.corazones || 0));
-            ciclosSinAccion = 0;
+            ciclosSinAvance = 0;
           } else if (orden.accion === 'CAMBIAR_SERVER') {
-            registrarEventoServidor(`IA decidió cambiar de servidor (${orden.razon || 'sin activos'})`);
+            registrarEventoServidor(`IA cambió de servidor (${orden.razon || 'sin activos'})`);
             finalizarSesion();
             return;
           } else {
-            ciclosSinAccion++;
-            // Movimiento humano sutil mientras observa
+            ciclosSinAvance++;
             bot.look(Math.random() * 6, (Math.random() - 0.5) * 0.4);
-            if (ciclosSinAccion >= 8) {
+            if (ciclosSinAvance >= 8) {
               registrarEventoServidor(`Sin actividad en ${serverConfig.host}, rotando...`);
               finalizarSesion();
               return;
@@ -453,7 +555,7 @@ function ejecutarEnServidor(serverConfig) {
           console.error('Error en ciclo autónomo:', err.message);
         }
 
-        await delay(4500);
+        await delay(3500);
       }
     }
 
@@ -516,7 +618,11 @@ function ejecutarEnServidor(serverConfig) {
 
       const miNick = bot.username || process.env.MC_USERNAME || 'zNoxus_';
 
-      // Registrar actividad si algún jugador escribió en el chat
+      // Si pide registro por primera vez en el servidor, registrarlo automáticamente
+      if (limpio.toLowerCase().includes('/register')) {
+        enviarChatConRegistro(`/register ${process.env.MC_PASSWORD} ${process.env.MC_PASSWORD}`);
+      }
+
       for (const nick of Object.keys(bot.players)) {
         if (nick !== miNick && limpio.includes(nick)) {
           const reg = trackerActividad.get(nick) || { seMovio: false, hablo: false, ultimaPos: null };
@@ -530,12 +636,13 @@ function ejecutarEnServidor(serverConfig) {
       } else if (limpio.includes(':') || limpio.includes('»') || limpio.includes('>')) {
         agregarLineaChatGlobal(`💬 ${limpio}`);
         ultimosChatsPublicos.push(limpio);
-        if (ultimosChatsPublicos.length > 12) ultimosChatsPublicos.shift();
+        if (ultimosChatsPublicos.length > 14) ultimosChatsPublicos.shift();
       } else {
         agregarLineaChatGlobal(`⚙️ [Sistema] ${limpio}`);
+        ultimosChatsPublicos.push(`[Sistema] ${limpio}`);
+        if (ultimosChatsPublicos.length > 14) ultimosChatsPublicos.shift();
       }
 
-      // Detectar si cualquier jugador nos manda un /msg privado
       const esPrivadoEntrante =
         limpio.includes('->') ||
         limpio.includes('te susurra') ||
@@ -557,7 +664,7 @@ function ejecutarEnServidor(serverConfig) {
       }
     });
 
-    bot.on('death', async () => {
+    bot.on('death', () => {
       if (modoCombate.activo) {
         modoCombate.activo = false;
         bot.pvp.stop();
