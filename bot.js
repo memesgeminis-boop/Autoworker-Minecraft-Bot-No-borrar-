@@ -14,6 +14,7 @@ const COLORES = {
   INFO: 0x3498db,
   EXITO: 0x2ecc71,
   CHAT: 0x1abc9c,
+  GLOBAL: 0xe67e22,
   PVP: 0x9b59b6,
   ALERTA: 0xf1c40f,
   ERROR: 0xe74c3c
@@ -26,10 +27,11 @@ let botActivoMC = null;
 let serverActualNombre = 'Iniciando...';
 let forzarSaltoServer = null;
 
-// --- GESTOR DE 2 EMBEDS EN VIVO (SIN SPAM) ---
+// --- GESTOR DE 3 EMBEDS EN VIVO (SIN SPAM) ---
 let canalLogsDC = null;
 let msgEmbedProceso = null;
 let msgEmbedChat = null;
+let msgEmbedGlobal = null;
 
 const estadoProceso = {
   servidor: 'Iniciando...',
@@ -46,6 +48,11 @@ const estadoChatVivo = {
   servidor: '-',
   lineasChat: ['Esperando encontrar un jugador Premium para iniciar charla...'],
   eventosRecientes: []
+};
+
+const estadoChatGlobal = {
+  servidor: '-',
+  lineasPublicas: ['Conectando al chat público del servidor...']
 };
 
 function obtenerHoraLocal() {
@@ -77,7 +84,7 @@ async function actualizarEmbedProceso(cambios = {}) {
         { name: '⚙️ Acción Actual', value: `**${estadoProceso.fase}**\n${estadoProceso.detalle}`, inline: false },
         { name: '👁️ Lectura del Bot (Inventario / Menú / NPCs)', value: `\`\`\`${estadoProceso.lecturaEntorno.slice(0, 900)}\`\`\``, inline: false }
       )
-      .setFooter({ text: `🕒 Última actualización: ${hora} • Sin spam (auto-editable)` });
+      .setFooter({ text: `🕒 Última actualización: ${hora} • Sin spam` });
 
     if (!msgEmbedProceso) {
       msgEmbedProceso = await canalLogsDC.send({ embeds: [embed] });
@@ -104,15 +111,15 @@ async function actualizarEmbedChat(cambios = {}) {
     const eventosTexto = estadoChatVivo.eventosRecientes.slice(-4).join('\n') || 'Sin eventos recientes';
 
     const embed = new EmbedBuilder()
-      .setTitle('💬 Chat Privado y Actividad en Vivo')
+      .setTitle('💬 Chat Privado (/msg) en Vivo')
       .setColor(COLORES.CHAT)
       .addFields(
         { name: '💎 Hablando con', value: `\`${estadoChatVivo.jugadorObjetivo}\``, inline: true },
         { name: '🌐 Servidor', value: `\`${estadoChatVivo.servidor}\``, inline: true },
-        { name: '🗨️ Conversación en Tiempo Real', value: `\`\`\`${historialTexto.slice(0, 950)}\`\`\``, inline: false },
+        { name: '🗨️ Conversación Privada', value: `\`\`\`${historialTexto.slice(0, 950)}\`\`\``, inline: false },
         { name: '📜 Últimos avisos del servidor', value: `\`\`\`${eventosTexto.slice(0, 400)}\`\`\``, inline: false }
       )
-      .setFooter({ text: `🕒 Actualizado: ${hora} • Se edita automáticamente en cada mensaje` });
+      .setFooter({ text: `🕒 Actualizado: ${hora}` });
 
     if (!msgEmbedChat) {
       msgEmbedChat = await canalLogsDC.send({ embeds: [embed] });
@@ -123,6 +130,63 @@ async function actualizarEmbedChat(cambios = {}) {
     console.error('Error editando embed chat:', err.message);
   } finally {
     actualizandoChat = false;
+  }
+}
+
+// --- EMBED 3: CHAT GLOBAL DEL SERVIDOR EN DIRECTO (CON RANGOS Y [Yo • Nick]) ---
+let timerThrottleGlobal = null;
+let pendienteEditarGlobal = false;
+
+function agregarLineaChatGlobal(lineaFormateada) {
+  const hora = obtenerHoraLocal();
+  estadoChatGlobal.lineasPublicas.push(`[${hora}] ${lineaFormateada}`);
+  if (estadoChatGlobal.lineasPublicas.length > 16) {
+    estadoChatGlobal.lineasPublicas.shift();
+  }
+  programarEdicionGlobal();
+}
+
+function programarEdicionGlobal() {
+  if (!canalLogsDC) return;
+  if (timerThrottleGlobal) {
+    pendienteEditarGlobal = true;
+    return;
+  }
+
+  ejecutarEdicionGlobal();
+  timerThrottleGlobal = setTimeout(() => {
+    timerThrottleGlobal = null;
+    if (pendienteEditarGlobal) {
+      pendienteEditarGlobal = false;
+      ejecutarEdicionGlobal();
+    }
+  }, 1500);
+}
+
+async function ejecutarEdicionGlobal() {
+  if (!canalLogsDC) return;
+  const hora = obtenerHoraLocal();
+  const miNick = process.env.MC_USERNAME || 'zNoxus_';
+  const contenidoChat = estadoChatGlobal.lineasPublicas.slice(-15).join('\n') || 'Esperando mensajes del servidor...';
+
+  try {
+    const embed = new EmbedBuilder()
+      .setTitle('🌍 Chat Global del Servidor (En Directo)')
+      .setColor(COLORES.GLOBAL)
+      .addFields(
+        { name: '🌐 Sala Actual', value: `\`${estadoChatGlobal.servidor}\``, inline: true },
+        { name: '👤 Tu Cuenta', value: `\`[Yo • ${miNick}]\``, inline: true },
+        { name: '📡 Transmisión en Vivo (Jugadores, Rangos y Mensajes)', value: `\`\`\`${contenidoChat.slice(0, 1000)}\`\`\``, inline: false }
+      )
+      .setFooter({ text: `🕒 En vivo • ${hora}` });
+
+    if (!msgEmbedGlobal) {
+      msgEmbedGlobal = await canalLogsDC.send({ embeds: [embed] });
+    } else {
+      await msgEmbedGlobal.edit({ embeds: [embed] });
+    }
+  } catch (err) {
+    console.error('Error editando embed global:', err.message);
   }
 }
 
@@ -295,7 +359,7 @@ Lectura actual de tu entorno:
 
 Cómo razonar antes de responder:
 1. Lee con atención lo que dicen los ítems o menús. Si ya tienes un menú abierto en pantalla, NO vuelvas a abrir el ítem de la mano; lee las casillas del menú y elige la modalidad de juego (por ejemplo Practice, PvP, Survival, etc.) o el sub-lobby para entrar. Nunca repitas una casilla que ya clicaste antes.
-2. Si NO hay ningún menú abierto, pero al leer tu Hotbar ves un ítem que sirve para abrir el menú de juegos/modalidades (por ejemplo una brújula o algo que dice "Menú Principal", "Modalidades", "Click derecho para abrir"), úsalo para ver qué modalidades hay adentro.
+2. Si NO hay ningún menú abierto, pero al leer tu Hotbar ves un ítem que sirve para abrir el menú de juegos/modalidades (por ejemplo una brújula o algo que dice "Menú Principal", "Modalidades", "Servidores", "Click derecho para abrir"), úsalo para ver qué modalidades hay adentro.
 3. Si no hay menú ni brújula útil, pero ves un NPC en el mapa cuyo nombre indique una modalidad de juego, acércate y tócalo.
 4. Si al leer tu Hotbar ves que ya estás dentro del juego (por ejemplo tienes espada, herramientas, comida, bloques o ítems de kit, o ya no estás en el lobby de selección), entonces ya terminaste de navegar.
 
@@ -341,7 +405,7 @@ async function irYTocarNPC(bot, npcObj) {
   } catch (_) {}
 }
 
-// --- INICIALIZAR CLIENTE DE DISCORD (PARA EDITAR LOS 2 EMBEDS EN VIVO) ---
+// --- INICIALIZAR CLIENTE DE DISCORD (CREA Y EDITA LOS 3 EMBEDS EN VIVO) ---
 function iniciarDiscordBot() {
   return new Promise((resolve) => {
     if (!process.env.DISCORD_TOKEN || !process.env.DISCORD_CHANNEL_ID) {
@@ -369,8 +433,9 @@ function iniciarDiscordBot() {
         await actualizarEmbedChat({
           servidor: '-',
           jugadorObjetivo: 'Buscando...',
-          lineasChat: ['El chat aparecerá aquí en vivo cuando el bot hable con alguien.']
+          lineasChat: ['El chat privado aparecerá aquí en vivo cuando el bot hable con alguien.']
         });
+        await ejecutarEdicionGlobal();
       } catch (err) {
         console.error('Error buscando canal de Discord:', err.message);
       }
@@ -387,7 +452,9 @@ function iniciarDiscordBot() {
       const arg = partes.slice(1).join(' ');
 
       if (cmd === '!say' && botActivoMC && arg) {
+        const miNick = botActivoMC.username || process.env.MC_USERNAME || 'zNoxus_';
         botActivoMC.chat(arg);
+        agregarLineaChatGlobal(`[Yo • ${miNick}]: ${arg}`);
         registrarEventoServidor(`Manual: ${arg}`);
       } else if (cmd === '!next' && forzarSaltoServer) {
         registrarEventoServidor('Salto manual de servidor');
@@ -436,7 +503,7 @@ async function esCuentaPremium(username) {
   }
 }
 
-// --- CEREBRO IA CONVERSACIONAL (NATURAL, SIN ASUSTAR NI DECIR "CHILL") ---
+// --- CEREBRO IA CONVERSACIONAL ---
 async function pensarRespuesta(nickObjetivo, historial, idioma) {
   const instrucciones = idioma === 'en'
     ? `You are a normal, friendly Minecraft player looking for someone to play together and add on Discord. You are DMing (/msg) ${nickObjetivo}.
@@ -467,26 +534,13 @@ Reglas:
       model: 'gemini-2.5-flash',
       contents: instrucciones
     });
-    return res.text.trim();
-  } catch (_) {
-    try {
-      const resLite = await ai.models.generateContent({
-        model: 'gemini-2.5-flash-lite',
-        contents: instrucciones
-      });
-      return resLite.text.trim();
-    } catch (_) {
-      if (idioma === 'en') {
-        return historial.length <= 2 ? 'bet bro, drop ur discord so we can play together' : '[CAPTURADO] alright bro got it, adding u soon';
-      }
-      return historial.length <= 2 ? 'va bro, pasa tu ds y te agrego para jugar' : '[CAPTURADO] listo bro ya te mando soli en un toque';
-    }
-  }
-}
-// --- SESIÓN EN UN SERVIDOR CON PILOTO AUTOMÁTICO ---
+  // --- SESIÓN EN UN SERVIDOR CON PILOTO AUTOMÁTICO ---
 function ejecutarEnServidor(serverConfig) {
   return new Promise(async (resolve) => {
     serverActualNombre = serverConfig.host;
+    estadoChatGlobal.servidor = serverConfig.host;
+    estadoChatGlobal.lineasPublicas = [`--- Conectado a ${serverConfig.host} ---`];
+    programarEdicionGlobal();
 
     await actualizarEmbedProceso({
       servidor: serverConfig.host,
@@ -500,7 +554,7 @@ function ejecutarEnServidor(serverConfig) {
 
     const bot = mineflayer.createBot({
       host: serverConfig.host,
-      username: process.env.MC_USERNAME || 'DuoChillBot',
+      username: process.env.MC_USERNAME || 'zNoxus_',
       version: serverConfig.version,
       auth: 'offline'
     });
@@ -519,6 +573,17 @@ function ejecutarEnServidor(serverConfig) {
     let terminado = false;
     let modoCombate = { activo: false, rival: null, corazonesLimite: 0, soloPuno: false };
     let timerRotacion = null;
+
+    const enviarChatConRegistro = (texto) => {
+      const miNick = bot.username || process.env.MC_USERNAME || 'zNoxus_';
+      bot.chat(texto);
+      // No mostrar la contraseña en el chat en vivo
+      if (texto.startsWith('/login') || texto.startsWith('/register')) {
+        agregarLineaChatGlobal(`[Yo • ${miNick}]: /login ********`);
+      } else {
+        agregarLineaChatGlobal(`[Yo • ${miNick}]: ${texto}`);
+      }
+    };
 
     const finalizarSesion = () => {
       if (terminado) return;
@@ -568,9 +633,9 @@ function ejecutarEnServidor(serverConfig) {
       bot.setControlState('jump', false);
 
       await delay(1500);
-      bot.chat(`/register ${process.env.MC_PASSWORD} ${process.env.MC_PASSWORD}`);
+      enviarChatConRegistro(`/register ${process.env.MC_PASSWORD} ${process.env.MC_PASSWORD}`);
       await delay(1500);
-      bot.chat(`/login ${process.env.MC_PASSWORD}`);
+      enviarChatConRegistro(`/login ${process.env.MC_PASSWORD}`);
       await delay(3000);
 
       // --- BUCLE DE NAVEGACIÓN POR COMPRENSIÓN IA ---
@@ -626,7 +691,7 @@ function ejecutarEnServidor(serverConfig) {
         } else if (decision.startsWith('COMANDO:')) {
           const cmd = decision.replace('COMANDO:', '').trim();
           if (cmd.startsWith('/')) {
-            bot.chat(cmd);
+            enviarChatConRegistro(cmd);
             await delay(3000);
           }
         }
@@ -689,8 +754,8 @@ function ejecutarEnServidor(serverConfig) {
             const listaSaludos = serverConfig.lang === 'en' ? saludosEN : saludosES;
             const msgInicial = listaSaludos[Math.floor(Math.random() * listaSaludos.length)];
 
-            bot.chat(`/msg ${candidato} ${msgInicial}`);
-            historialPrivado.push(`📤 Bot: ${msgInicial}`);
+            enviarChatConRegistro(`/msg ${candidato} ${msgInicial}`);
+            historialPrivado.push(`[Yo • ${bot.username}]: ${msgInicial}`);
 
             await actualizarEmbedProceso({
               fase: '💬 Conversación Activa',
@@ -736,7 +801,7 @@ function ejecutarEnServidor(serverConfig) {
       });
 
       modoCombate = { activo: true, rival: rivalNick, corazonesLimite, soloPuno };
-      bot.chat(`/duel ${rivalNick}`);
+      enviarChatConRegistro(`/duel ${rivalNick}`);
       await delay(4000);
 
       if (soloPuno) {
@@ -762,8 +827,8 @@ function ejecutarEnServidor(serverConfig) {
           const msgParada = serverConfig.lang === 'en'
             ? `alright bro we hit ${corazonesLimite} hearts, gg`
             : `listo bro ahi quedamos a ${corazonesLimite} corazones, gg`;
-          bot.chat(`/msg ${rivalNick} ${msgParada}`);
-          historialPrivado.push(`📤 Bot: ${msgParada}`);
+          enviarChatConRegistro(`/msg ${rivalNick} ${msgParada}`);
+          historialPrivado.push(`[Yo • ${bot.username}]: ${msgParada}`);
           await actualizarEmbedChat({ lineasChat: [...historialPrivado] });
           clearInterval(intervaloPelea);
           return;
@@ -787,6 +852,17 @@ function ejecutarEnServidor(serverConfig) {
       const limpio = limpiarTextoMC(message);
       if (!limpio) return;
 
+      const miNick = bot.username || process.env.MC_USERNAME || 'zNoxus_';
+
+      // Transmitir TODO el chat del servidor en vivo al Embed 3 (con rangos, nicks y [Yo • Nick])
+      if (limpio.includes(miNick) && (limpio.includes(':') || limpio.includes('>') || limpio.includes('»'))) {
+        // Evitar duplicar si nosotros mismos acabamos de enviarlo, o marcarlo si lo reenvía el server con rango
+        const sinMiNick = limpio.replace(miNick, `[Yo • ${miNick}]`);
+        agregarLineaChatGlobal(sinMiNick);
+      } else {
+        agregarLineaChatGlobal(limpio);
+      }
+
       if (!objetivoActual || !activo) return;
 
       const esDeObjetivo =
@@ -795,7 +871,7 @@ function ejecutarEnServidor(serverConfig) {
 
       if (!esDeObjetivo) return;
 
-      historialPrivado.push(`📥 ${objetivoActual}: ${limpio}`);
+      historialPrivado.push(`[De ${objetivoActual}]: ${limpio}`);
       await actualizarEmbedChat({ lineasChat: [...historialPrivado] });
 
       await delay(2500 + Math.random() * 2500);
@@ -805,8 +881,8 @@ function ejecutarEnServidor(serverConfig) {
       const matchDuelo = respuesta.match(/\[DUELO:puño=(true|false):corazones=(\d+)\]/);
       if (matchDuelo) {
         const textoLimpio = respuesta.replace(matchDuelo[0], '').trim();
-        bot.chat(`/msg ${objetivoActual} ${textoLimpio}`);
-        historialPrivado.push(`📤 Bot: ${textoLimpio}`);
+        enviarChatConRegistro(`/msg ${objetivoActual} ${textoLimpio}`);
+        historialPrivado.push(`[Yo • ${miNick}]: ${textoLimpio}`);
         await actualizarEmbedChat({ lineasChat: [...historialPrivado] });
         iniciarDueloChill(objetivoActual, matchDuelo[1] === 'true', parseInt(matchDuelo[2], 10));
         return;
@@ -814,8 +890,8 @@ function ejecutarEnServidor(serverConfig) {
 
       if (respuesta.startsWith('[CAPTURADO]')) {
         const textoFinal = respuesta.replace('[CAPTURADO]', '').trim();
-        bot.chat(`/msg ${objetivoActual} ${textoFinal}`);
-        historialPrivado.push(`📤 Bot: ${textoFinal}`);
+        enviarChatConRegistro(`/msg ${objetivoActual} ${textoFinal}`);
+        historialPrivado.push(`[Yo • ${miNick}]: ${textoFinal}`);
         historialPrivado.push(`🎯 ¡DISCORD CAPTURADO DE ${objetivoActual}!`);
         await actualizarEmbedChat({ lineasChat: [...historialPrivado] });
         await notificarCapturado(serverConfig.host, objetivoActual, limpio);
@@ -823,15 +899,15 @@ function ejecutarEnServidor(serverConfig) {
         modoCombate.activo = false;
       } else if (respuesta.startsWith('[DESCARTAR]')) {
         const textoFinal = respuesta.replace('[DESCARTAR]', '').trim();
-        bot.chat(`/msg ${objetivoActual} ${textoFinal}`);
-        historialPrivado.push(`📤 Bot: ${textoFinal}`);
+        enviarChatConRegistro(`/msg ${objetivoActual} ${textoFinal}`);
+        historialPrivado.push(`[Yo • ${miNick}]: ${textoFinal}`);
         historialPrivado.push(`❌ ${objetivoActual} descartado.`);
         await actualizarEmbedChat({ lineasChat: [...historialPrivado] });
         objetivoActual = null;
         modoCombate.activo = false;
       } else {
-        bot.chat(`/msg ${objetivoActual} ${respuesta}`);
-        historialPrivado.push(`📤 Bot: ${respuesta}`);
+        enviarChatConRegistro(`/msg ${objetivoActual} ${respuesta}`);
+        historialPrivado.push(`[Yo • ${miNick}]: ${respuesta}`);
         await actualizarEmbedChat({ lineasChat: [...historialPrivado] });
       }
     });
@@ -844,8 +920,8 @@ function ejecutarEnServidor(serverConfig) {
         const msgPost = serverConfig.lang === 'en'
           ? 'gg bro that was fun, drop ur discord so we can play more'
           : 'gg bro estuvo buena, pasa tu ds y jugamos mas seguidos';
-        bot.chat(`/msg ${objetivoActual} ${msgPost}`);
-        historialPrivado.push(`📤 Bot: ${msgPost}`);
+        enviarChatConRegistro(`/msg ${objetivoActual} ${msgPost}`);
+        historialPrivado.push(`[Yo • ${bot.username}]: ${msgPost}`);
         await actualizarEmbedChat({ lineasChat: [...historialPrivado] });
       }
     });
