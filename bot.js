@@ -3,8 +3,8 @@ const fs = require('fs');
 const mineflayer = require('mineflayer');
 const { pathfinder, Movements, goals } = require('mineflayer-pathfinder');
 const pvp = require('mineflayer-pvp').plugin;
-const { mineflayer: mineflayerViewer } = require('prismarine-viewer');
 const { GoogleGenAI } = require('@google/genai');
+const { iniciarRadarWeb } = require('./radarWeb');
 const {
   COLORES,
   estadoChatGlobal,
@@ -26,6 +26,7 @@ const contactadosGlobal = new Set();
 
 let botActivoMC = null;
 let forzarSaltoServer = null;
+let infoRadar = { servidor: 'Iniciando...', hotbar: 'Vacía' };
 
 function extraerNombreItem(item) {
   if (!item) return null;
@@ -148,12 +149,15 @@ function analizarConcienciaBot(bot) {
     estadoSituacional = 'EN_LOBBY_CON_NPCS';
   }
 
+  const hotbarStr = hotbar.length > 0 ? hotbar.join(', ') : 'Vacía';
+  infoRadar.hotbar = hotbarStr;
+
   return {
     estadoSituacional,
     slotSelector,
     hayMenu,
     casillasMenu,
-    hotbar: hotbar.length > 0 ? hotbar.join(', ') : 'Vacía',
+    hotbar: hotbarStr,
     menuAbierto,
     npcs: npcs.length > 0 ? npcs.join(', ') : 'Ninguno',
     jugadoresCount: jugadores.length
@@ -296,6 +300,7 @@ Reglas:
 }
 function ejecutarEnServidor(serverConfig) {
   return new Promise(async (resolve) => {
+    infoRadar.servidor = serverConfig.host;
     estadoChatGlobal.servidor = serverConfig.host;
     estadoChatGlobal.lineasPublicas = [`--- Conectado a ${serverConfig.host} ---`];
     programarEdicionGlobal();
@@ -350,7 +355,6 @@ function ejecutarEnServidor(serverConfig) {
       forzarSaltoServer = null;
       clearTimeout(timerConexion);
       if (timerRotacion) clearTimeout(timerRotacion);
-      try { if (bot.viewer) bot.viewer.close(); } catch (_) {}
       try { bot.end(); } catch (_) {}
       resolve();
     };
@@ -368,15 +372,6 @@ function ejecutarEnServidor(serverConfig) {
       if (terminado) return;
       entroAlMundo = true;
       clearTimeout(timerConexion);
-
-      // Iniciar vista 3D en vivo en el navegador usando el puerto de Railway
-      try {
-        const puertoWeb = parseInt(process.env.PORT || '8080', 10);
-        mineflayerViewer(bot, { port: puertoWeb, firstPerson: true });
-        console.log(`Vista 3D activa en el puerto ${puertoWeb}`);
-      } catch (err) {
-        console.error('No se pudo abrir vista 3D:', err.message);
-      }
 
       const minutos = parseInt(process.env.MINUTOS_POR_SERVER || '10', 10);
       timerRotacion = setTimeout(() => {
@@ -738,6 +733,7 @@ process.on('unhandledRejection', (reason) => {
 });
 
 async function iniciarAgente() {
+  iniciarRadarWeb(() => botActivoMC, () => infoRadar);
   await iniciarDiscordBot(() => botActivoMC, () => forzarSaltoServer);
   while (true) {
     const listaServidores = cargarServidores();
