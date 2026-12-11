@@ -1,20 +1,43 @@
-# ==========================================
-# SERVIDORES EN ESPAÑOL (COMPATIBLES)
-# ==========================================
-play.latinplay.net | 1.20.4 | es | npc:practice
-play.nauticmc.net | 1.20.4 | es | brujula
-play.minelatino.com | 1.8.9 | es | brujula
-mc.supercraft.es | 1.8.9 | es | brujula
-mc.zonacraft.es | 1.8.9 | es | brujula
-mc.survivaldub.com | 1.8.9 | es | brujula
-mc.hylexmc.net | 1.20.4 | es | brujula
-
-# ==========================================
-# SERVIDORES EN INGLÉS (COMPATIBLES)
-# ==========================================
-pika.host | 1.8.9 | en | brujula
-jartex.fun | 1.8.9 | en | brujula
-blocksmc.com | 1.8.9 | en | brujula
-play.extremecraft.net | 1.20.4 | en | brujula
-play.applemc.fun | 1.20.4 | en | brujula
-
+mc.ederus.com | 1.20.4 | es | ninguno
+mc.hypermine.net | 1.20.4 | es | ninguno
+mc.mitocraft.net | 1.20.4 | es | ninguno
+supercraft.es | 1.20.4 | es | ninguno
+mc.srolemine.com | 1.20.4 | es | ninguno
+mc.watones.net | 1.20.4 | es | ninguno
+planetmc.net | 1.20.4 | es | ninguno
+mc.mineverso.com | 1.20.4 | es | ninguno
+valthor.online | 1.20.4 | es | ninguno
+boolymc.net | 1.20.4 | es | ninguno
+survi.ar | 1.20.4 | es | ninguno
+arefy.net | 1.20.4 | es | ninguno
+minearg.net | 1.20.4 | es | ninguno
+minelandia.es | 1.20.4 | es | ninguno
+jugar.voxcraft.us | 1.20.4 | es | ninguno
+mc.ecuacraft.com | 1.20.4 | es | ninguno
+play.valistmc.net | 1.20.4 | es | ninguno
+mc.crystaliamc.net | 1.20.4 | es | ninguno
+asgarthmc.net | 1.20.4 | es | ninguno
+mc.survivaldub.com | 1.20.4 | es | ninguno
+mc.goldenlyons.net | 1.20.4 | es | ninguno
+mc.deluxezone.net | 1.20.4 | es | ninguno
+skycraft.es | 1.20.4 | es | ninguno
+play.mythicmc.lat | 1.20.4 | es | ninguno
+mc.hyvoxels.net | 1.20.4 | es | ninguno
+mc.blurkit.net | 1.20.4 | es | ninguno
+deathzone.es | 1.20.4 | es | ninguno
+play.vorterix.net | 1.20.4 | es | ninguno
+mc.zynoxcraft.net | 1.20.4 | es | ninguno
+iberian-mc.net | 1.20.4 | es | ninguno
+mc.astraly.net | 1.20.4 | es | ninguno
+letal.net | 1.20.4 | es | ninguno
+mc.asterial.us | 1.20.4 | es | ninguno
+magmamc.us | 1.20.4 | es | ninguno
+play.infymc.com | 1.20.4 | es | ninguno
+volatik.net | 1.20.4 | es | ninguno
+superabf.net | 1.20.4 | es | ninguno
+mc.quarkcraft.net | 1.20.4 | es | ninguno
+play.gatodragona.com | 1.20.4 | es | ninguno
+play.latinplay.net | 1.20.4 | es | ninguno
+play.nauticmc.net | 1.20.4 | es | ninguno
+play.minelatino.com | 1.8.9 | es | ninguno
+mc.zonacraft.es | 1.8.9 | es | ninguno
