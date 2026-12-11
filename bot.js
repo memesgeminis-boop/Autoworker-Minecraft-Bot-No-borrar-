@@ -133,7 +133,7 @@ async function actualizarEmbedChat(cambios = {}) {
   }
 }
 
-// --- EMBED 3: CHAT GLOBAL DEL SERVIDOR EN DIRECTO (CON RANGOS Y [Yo • Nick]) ---
+// --- EMBED 3: CHAT GLOBAL DEL SERVIDOR EN DIRECTO ---
 let timerThrottleGlobal = null;
 let pendienteEditarGlobal = false;
 
@@ -534,7 +534,8 @@ Reglas:
       model: 'gemini-2.5-flash',
       contents: instrucciones
     });
-  // --- SESIÓN EN UN SERVIDOR CON PILOTO AUTOMÁTICO ---
+    return res.text.trim();
+ // --- SESIÓN EN UN SERVIDOR CON PILOTO AUTOMÁTICO ---
 function ejecutarEnServidor(serverConfig) {
   return new Promise(async (resolve) => {
     serverActualNombre = serverConfig.host;
@@ -577,7 +578,6 @@ function ejecutarEnServidor(serverConfig) {
     const enviarChatConRegistro = (texto) => {
       const miNick = bot.username || process.env.MC_USERNAME || 'zNoxus_';
       bot.chat(texto);
-      // No mostrar la contraseña en el chat en vivo
       if (texto.startsWith('/login') || texto.startsWith('/register')) {
         agregarLineaChatGlobal(`[Yo • ${miNick}]: /login ********`);
       } else {
@@ -854,9 +854,7 @@ function ejecutarEnServidor(serverConfig) {
 
       const miNick = bot.username || process.env.MC_USERNAME || 'zNoxus_';
 
-      // Transmitir TODO el chat del servidor en vivo al Embed 3 (con rangos, nicks y [Yo • Nick])
       if (limpio.includes(miNick) && (limpio.includes(':') || limpio.includes('>') || limpio.includes('»'))) {
-        // Evitar duplicar si nosotros mismos acabamos de enviarlo, o marcarlo si lo reenvía el server con rango
         const sinMiNick = limpio.replace(miNick, `[Yo • ${miNick}]`);
         agregarLineaChatGlobal(sinMiNick);
       } else {
