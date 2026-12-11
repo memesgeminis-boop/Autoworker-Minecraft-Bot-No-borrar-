@@ -69,7 +69,6 @@ function convertirMapaAPngBase64(columnas, filas, dataBytes) {
     const total = w * h;
     if (!dataBytes || dataBytes.length < total) return null;
 
-    // Detectar el color predominante (fondo del mapa) para invertir el contraste
     const conteo = new Map();
     let colorFondo = 0;
     let maxRep = 0;
@@ -88,7 +87,6 @@ function convertirMapaAPngBase64(columnas, filas, dataBytes) {
       raw[y * (1 + w * 3)] = 0;
       for (let x = 0; x < w; x++) {
         const val = dataBytes[y * w + x];
-        // Fondo blanco (250), cualquier trazo distinto al fondo en negro (10)
         const color = val === colorFondo ? 250 : 10;
         const idx = y * (1 + w * 3) + 1 + x * 3;
         raw[idx] = color;
@@ -248,42 +246,56 @@ async function capturarVistaCompleta(bot, estadoPantalla, trackerActividad, ulti
   };
 }
 
-// --- PROMPT MAESTRO ÚNICO + VISIÓN DE CAPTCHAS Y BOTONES ---
+// --- CEREBRO AUTÓNOMO + RESPUESTA INMEDIATA A BOTONES Y MENÚS ---
 async function ejecutarCerebroMaestro(serverConfig, vista) {
-  const pass = process.env.MC_PASSWORD || '12345678';
-  const PROMPT_MAESTRO = `Eres el cerebro de un jugador real de Minecraft con cuenta NO-PREMIUM ("${process.env.MC_USERNAME || 'zNoxus_'}") conectado a "${serverConfig.host}" (idioma: ${serverConfig.lang.toUpperCase()}).
-Lee TODO lo que aparece en pantalla antes de actuar. NUNCA mandes /login a ciegas si el servidor te está pidiendo resolver un captcha o elegir si eres premium/no-premium.
+  const pass = process.env.MC_PASSWORD || 'shadown2022';
 
-=== VISTA COMPLETA DE LA PANTALLA ===
-- Coordenadas y Vida: ${vista.pos} | ${vista.vida}/20 ❤️
-- Título en pantalla (Title): ${vista.tituloPantalla}
-- Subtítulo en pantalla (Subtitle): ${vista.subtituloPantalla}
-- Botones clicables en el chat: ${vista.botonesChat}
-- Barra lateral (Scoreboard): ${vista.scoreboardTexto}
-- Hotbar (Mano): ${vista.hotbarStr}
+  // 1. Respuesta instantánea si el servidor pregunta Premium/No-Premium con botón clicable
+  const matchNoPrem = vista.botonesChat.match(/"[^"]*(?:No|✘|✖)[^"]*"\s*ejecuta:\s*(\/[^\s|]+)/i);
+  if (matchNoPrem) {
+    return {
+      accion: 'CHAT_GLOBAL',
+      mensaje: matchNoPrem[1],
+      razon: 'Pulsando botón No-Premium automáticamente'
+    };
+  }
+
+  const PROMPT_MAESTRO = `Eres el cerebro autónomo de un jugador real de Minecraft con cuenta NO-PREMIUM ("${process.env.MC_USERNAME || 'zNoxus_'}") en "${serverConfig.host}" (idioma: ${serverConfig.lang.toUpperCase()}).
+Analiza toda la pantalla y ejecuta el siguiente paso sin quedarte quieto.
+
+=== PANTALLA EN TIEMPO REAL ===
+- Posición y Vida: ${vista.pos} | ${vista.vida}/20 ❤️
+- Título en pantalla: ${vista.tituloPantalla}
+- Subtítulo en pantalla: ${vista.subtituloPantalla}
+- Botones clicables en chat: ${vista.botonesChat}
+- Scoreboard: ${vista.scoreboardTexto}
+- Hotbar: ${vista.hotbarStr}
 - Menú o Cofre abierto: ${vista.menuAbierto}
-- Imagen de Mapa Captcha adjunta: ${vista.imagenCaptchaBase64 ? 'SÍ (MIRA LA IMAGEN ADJUNTA, LEE EL CÓDIGO/NÚMEROS Y ESCRÍBELO CON CHAT_GLOBAL)' : 'No'}
-- Jugadores visibles (sin Staff ni NPCs a 0m):
+- Imagen de Mapa Captcha adjunta: ${vista.imagenCaptchaBase64 ? 'SÍ (LEE EL CÓDIGO DE LA IMAGEN Y ESCRÍBELO CON CHAT_GLOBAL)' : 'No'}
+- Jugadores visibles (sin Staff ni NPCs estáticos):
 ${vista.jugadoresLista}
-- Chat Global y mensajes del sistema recientes:
+- Chat Global y Sistema reciente:
 ${vista.chatPublico}
-- Conversación privada activa con: ${vista.objetivoActual}
+- Objetivo privado actual: ${vista.objetivoActual}
 - Mensajes privados recientes:
 ${vista.historialPrivado}
-- Últimas acciones ejecutadas: ${vista.pasosRecientes}
+- Últimas acciones: ${vista.pasosRecientes}
 
-=== REGLAS ESTRICTAS EN ORDEN DE PRIORIDAD ===
-1. CAPTCHA EN IMAGEN O TEXTO: Si hay una IMAGEN DE CAPTCHA adjunta o un Title/Subtitle/Chat pidiendo escribir un código numérico o palabra (ej. "pon el siguiente código", "escribe el código"), responde con CHAT_GLOBAL enviando ÚNICAMENTE ese código exacto. ¡NO mandes /login todavía!
-2. PREGUNTA PREMIUM / NO-PREMIUM: Si en el chat o en "Botones clicables en el chat" preguntan si usas cuenta premium ("[✔ Sí] [✘ No]"), elige la opción de NO-PREMIUM ("[✘ No]") ejecutando el comando exacto que aparece en "Botones clicables en el chat" (ej. "/cracked" o "/nopremium") mediante CHAT_GLOBAL.
-3. REGISTRO O LOGIN: SOLO cuando el chat o el Title pida explícitamente "/register" o "/login", usa CHAT_GLOBAL con "/register ${pass} ${pass}" (si pide registrarse) o "/login ${pass}" (si pide loguearse).
-4. MENÚS Y SELECTORES: Si ya estás autenticado y tienes un menú/cofre abierto, haz CLICK_MENU en la casilla de una modalidad con gente (Survival, Practice, PvP, SkyWars, BoxPvP) o en el ítem de verificación que pida el menú. Si estás en un lobby con selector en la hotbar (MODALIDADES, SERVIDORES, JUEGOS) y sin menú abierto, ábrelo con USAR_SLOT.
-5. CHARLA CON JUGADORES PREMIUM ACTIVOS: Si ya estás dentro de una modalidad con jugadores activos, habla natural en minúsculas (máx 10 palabras, sin mencionar torneos ni "chill") para pedirles su Discord:
-   - Si hablas con "objetivoActual", respóndele con MSG_PRIVADO (pon "capturado": true si ya te dio su Discord; "descartar": true si rechaza; o usa DUELO si pide 1v1).
-   - Si no hablas con nadie, busca un jugador PREMIUM ACTIVO (que no esté AFK) y acércate con CAMINAR_A o escríbele con MSG_PRIVADO.
-6. ROTACIÓN: Si llevas varios intentos y el servidor te tiene bloqueado o en un limbo vacío sin menús ni jugadores, usa CAMBIAR_SERVER.
+=== PRIORIDADES ESTRICTAS ===
+1. CAPTCHA: Si hay IMAGEN DE CAPTCHA adjunta o un Title/Subtitle/Chat pidiendo un código, usa CHAT_GLOBAL con ese código exacto.
+2. LOGIN / REGISTER: Si el chat o Title pide "/register", manda "/register ${pass} ${pass}". Si pide "/login", manda "/login ${pass}".
+3. NAVEGAR A MODALIDADES CON GENTE:
+   - Si hay un menú/cofre abierto, haz CLICK_MENU en la casilla de Survival, Practice, PvP, SkyWars, BoxPvP o el ítem de verificación.
+   - Si estás en el lobby con brújula/selector en la hotbar (MODALIDADES, JUEGOS, SERVIDORES) y sin menú abierto, ábrelo con USAR_SLOT.
+   - Si el servidor tiene comando directo configurado (${serverConfig.comando || 'ninguno'}), úsalo con CHAT_GLOBAL.
+4. CAZAR DISCORDS DE JUGADORES PREMIUM ACTIVOS:
+   - Cuando estés en una modalidad con jugadores activos, habla corto en minúsculas (máx 10 palabras, tono natural gamer, sin decir "chill" ni torneos) para pedir su Discord.
+   - Si ya hablas con "objetivoActual", respóndele con MSG_PRIVADO (pon "capturado": true si ya te pasó su Discord; "descartar": true si no quiere o no tiene; o usa DUELO si pide 1v1).
+   - Si no hablas con nadie, elige un jugador PREMIUM ACTIVO (que no haya sido contactado) y acércate con CAMINAR_A o escríbele un saludo original con MSG_PRIVADO.
+5. ROTACIÓN: Si llevas más de 4 intentos sin poder entrar a ninguna modalidad o la sala está vacía, usa CAMBIAR_SERVER.
 
 Responde ÚNICAMENTE con un JSON válido:
-{"accion":"CHAT_GLOBAL","mensaje":"codigo o comando","razon":"motivo"}
+{"accion":"CHAT_GLOBAL","mensaje":"texto o comando","razon":"motivo"}
 {"accion":"USAR_SLOT","slot":0,"razon":"motivo"}
 {"accion":"CLICK_MENU","slot":20,"razon":"motivo"}
 {"accion":"CAMINAR_A","jugador":"Nick","razon":"motivo"}
@@ -303,7 +315,7 @@ Responde ÚNICAMENTE con un JSON válido:
   }
 
   let errorUltimo = '';
-  for (const modelo of ['gemini-2.5-flash', 'gemini-2.5-flash-lite']) {
+  for (const modelo of ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest']) {
     try {
       const res = await ai.models.generateContent({
         model: modelo,
@@ -317,16 +329,28 @@ Responde ÚNICAMENTE con un JSON válido:
     }
   }
 
-  const matchSlot = vista.hotbarStr.match(/\[Slot (\d)\][^\[]*(MODALIDADES|JUEGOS|SERVIDORES|SELECTOR|MENÚ|MENU)/i);
+  // Respaldo automático local si la API tarda o falla
+  if (vista.menuAbierto !== 'Ninguno') {
+    const matchModalidad = vista.menuAbierto.match(/\[Casilla (\d+)\][^\[]*(Survival|Practice|PvP|SkyWars|BoxPvP|Arena|FFA)/i);
+    if (matchModalidad) {
+      return {
+        accion: 'CLICK_MENU',
+        slot: parseInt(matchModalidad[1], 10),
+        razon: `Respaldo entrando a ${matchModalidad[2]}`
+      };
+    }
+  }
+
+  const matchSlot = vista.hotbarStr.match(/\[Slot (\d)\][^\[]*(MODALIDADES|JUEGOS|SERVIDORES|SELECTOR|MENÚ|MENU|BRÚJULA|COMPASS)/i);
   if (matchSlot && vista.menuAbierto === 'Ninguno') {
     return {
       accion: 'USAR_SLOT',
       slot: parseInt(matchSlot[1], 10),
-      razon: `Respaldo abriendo selector (${errorUltimo.slice(0, 35)})`
+      razon: 'Respaldo abriendo selector de modalidades'
     };
   }
 
-  return { accion: 'ESPERAR', razon: `Esperando API: ${errorUltimo.slice(0, 55)}` };
+  return { accion: 'ESPERAR', razon: `Esperando API: ${errorUltimo.slice(0, 60)}` };
 }
 function ejecutarEnServidor(serverConfig) {
   return new Promise(async (resolve) => {
@@ -377,7 +401,6 @@ function ejecutarEnServidor(serverConfig) {
       imagenCaptchaBase64: null
     };
 
-    // Extraer comandos ocultos dentro de botones clicables del chat (ej. [✘ No] -> /cracked)
     function extraerComandosClickables(nodo, acc = []) {
       if (!nodo || typeof nodo !== 'object') return acc;
       if (nodo.clickEvent && nodo.clickEvent.value) {
@@ -400,7 +423,6 @@ function ejecutarEnServidor(serverConfig) {
       }
     });
 
-    // Capturar títulos y subtítulos centrales (captchas de texto o /login)
     bot.on('title', (text, type) => {
       const limpio = limpiarTextoMC(text);
       if (!limpio) return;
@@ -413,7 +435,6 @@ function ejecutarEnServidor(serverConfig) {
       }
     });
 
-    // Capturar mapas de Captcha en tiempo real y convertirlos a imagen PNG
     bot._client.on('map', (packet) => {
       if (packet && packet.data && packet.data.length > 0) {
         const b64 = convertirMapaAPngBase64(packet.columns || 128, packet.rows || 128, packet.data);
@@ -485,7 +506,6 @@ function ejecutarEnServidor(serverConfig) {
 
       bot.pathfinder.setMovements(new Movements(bot));
 
-      // Sin comandos a ciegas: esperamos 2s a que lleguen chat/títulos/mapas y la IA decide
       await actualizarEmbedProceso({
         fase: '👁️ Leyendo pantalla inicial...',
         detalle: 'Observando chat, botones y captchas antes de escribir...',
@@ -553,7 +573,6 @@ function ejecutarEnServidor(serverConfig) {
             ciclosSinAvance = 0;
           } else if (orden.accion === 'CHAT_GLOBAL' && orden.mensaje) {
             enviarChatConRegistro(orden.mensaje);
-            // Limpiar captcha/botones ya respondidos para no repetirlos
             estadoPantalla.imagenCaptchaBase64 = null;
             estadoPantalla.botonesChat = [];
             estadoPantalla.titulo = '';
@@ -596,7 +615,7 @@ function ejecutarEnServidor(serverConfig) {
           } else {
             ciclosSinAvance++;
             bot.look(Math.random() * 6, (Math.random() - 0.5) * 0.4);
-            if (ciclosSinAvance >= 8) {
+            if (ciclosSinAvance >= 6) {
               registrarEventoServidor(`Sin actividad en ${serverConfig.host}, rotando...`);
               finalizarSesion();
               return;
@@ -606,7 +625,7 @@ function ejecutarEnServidor(serverConfig) {
           console.error('Error en ciclo autónomo:', err.message);
         }
 
-        await delay(3500);
+        await delay(3200);
       }
     }
 
